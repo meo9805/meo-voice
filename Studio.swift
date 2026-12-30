@@ -157,6 +157,10 @@ import UniformTypeIdentifiers
     guard message.frameInfo.isMainFrame, message.webView === web,
       let d = message.body as? [String: Any], let a = d["action"] as? String
     else { return }
+    if a=="dragBackground" {
+      (web.window as? VoiceWindow)?.dragBackground()
+      return
+    }
     if a == "ready" {
       connected = true
       push(force: true)

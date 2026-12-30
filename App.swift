@@ -2,6 +2,31 @@ import AppKit
 import Sparkle
 import SwiftUI
 
+// WKWebView consumes the mouse down even in the transparent title area.
+// Keep the native controls and the outer resize edges with AppKit.
+final class VoiceWindow:NSWindow {
+  private var down:NSEvent?
+  override func sendEvent(_ event:NSEvent) {
+    if event.type == .leftMouseDown {
+      down=event
+      let p=event.locationInWindow
+      let top=frame.height-p.y
+      if p.x>84 && p.x<frame.width-6 && top>=4 && top<30 && attachedSheet==nil {
+        if event.clickCount==2 {performZoom(nil)}
+        else {dragBackground()}
+        return
+      }
+    } else if event.type == .leftMouseUp {down=nil}
+    super.sendEvent(event)
+  }
+  func dragBackground() {
+    guard attachedSheet==nil,let event=down,event.window===self,
+          NSEvent.pressedMouseButtons & 1 != 0 else{return}
+    down=nil
+    performDrag(with:event)
+  }
+}
+
 final class HUDPanel: NSPanel {
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
@@ -77,7 +102,7 @@ final class HUDPanel: NSPanel {
       link.representedObject=page.rawValue
     }
     let frame = NSRect(x: 0, y: 0, width: 960, height: 680)
-    window = NSWindow(
+    window = VoiceWindow(
       contentRect: frame,
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
@@ -112,9 +137,11 @@ final class HUDPanel: NSPanel {
     window.minSize = NSSize(width: 884, height: 640)
     window.center()
     window.delegate = self
+    if !check {window.setFrameAutosaveName("MeoVoiceMainWindow")}
     hud = HUDPanel(
       contentRect: NSRect(x: 0, y: 0, width: 418, height: 152),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    hud.isMovableByWindowBackground = true
     hud.isOpaque = false
     hud.backgroundColor = .clear
     hud.hasShadow = false

@@ -102,6 +102,15 @@ const post = (action, value = "") => {
   else if (window.chrome?.webview) window.chrome.webview.postMessage(packet);
   else window.fixture?.(packet);
 };
+document.addEventListener("mousedown",e=>{
+  if (!e.isTrusted || e.button!==0 || current.platform!=="mac" || e.defaultPrevented ||
+      e.target.closest('button,input,textarea,label,a,kbd,[contenteditable],[role="dialog"],[role="combobox"],[role="option"],[role="switch"]')) return;
+  if(e.target.closest(".welcome-top,.welcome-scene,.workspace header,.desk,.brandline,.rail,.welcome-foot") ||
+     e.target.matches(".page,main,.welcome,.welcome>section,.device-line")) {
+    e.preventDefault();
+    post("dragBackground");
+  }
+});
 const pref = (field, value) => post("pref", { field, value });
 window.receive = (patch) => {
   if (patch.levels) {
