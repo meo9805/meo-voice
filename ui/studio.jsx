@@ -385,7 +385,7 @@ function Recorder({ s, dismiss }) {
       : s.designPreview ? "示例播放中" : s.purpose
         ? s.purpose + " · 正在听"
         : s.protected
-          ? (s.platform==="mac"?"正在听 · 只转写匹配的声音":"正在听 · 结束后验证声纹")
+          ? (s.platform==="mac"?"正在听 · 只转写匹配的声音":"正在听 · 结束后按声纹筛选")
           : "正在听"
     : failed
       ? s.message
@@ -564,7 +564,7 @@ function Items({ items, kind, s }) {
         <span className="line-text">{x.text||x.raw}</span>
       </button>
       <div className="line-buttons">
-        {s.page!=="听写"&&x.appID&&s.platform==="mac"&&<Icon icon={SlidersHorizontal} label="设置此应用的文风" onClick={()=>{window.receive({selectApp:x.appID});post("page","文风与行业")}}/>}
+        {s.page!=="听写"&&x.appID&&<Icon icon={SlidersHorizontal} label="设置此应用的文风" onClick={()=>{window.receive({selectApp:x.appID});post("page","文风与行业")}}/>}
         <Icon icon={Pencil} label="编辑" onClick={()=>openDialog({kind,...x})}/>
         <Icon icon={Copy} label="复制" onClick={()=>post("copy",x.text||x.raw)}/>
         {s.page!=="听写"&&<Icon label="删除" icon={Trash2} disabled={s.active} onClick={()=>openDialog({kind:"delete",target:kind,id:x.id})}/>}
@@ -604,7 +604,7 @@ function Home({ s }) {
   const mac = s.platform === "mac",
     armed = s.trialArmed,
     busy = s.active || s.enrolling;
-  const missing = mac && s.microphone && s.inputDevice==="未检测到输入设备";
+  const missing = s.microphone && s.inputDevice==="未检测到输入设备";
   const ready = s.connected && s.microphone && !missing && s.ready && !s.paused;
   const permission = missing ? "sound" : !s.microphone
     ? "mic"
@@ -683,7 +683,7 @@ function Home({ s }) {
                 : ready
                   ? s.gesture==="按住说话"?"按住":"按"
                   : missing ? "没有可用的输入设备" : !s.microphone
-                    ? "麦克风未授权"
+                    ? mac?"麦克风未授权":"未检测到麦克风"
                     : !s.connected
                       ? "还不能写入其他应用"
                       : !s.ready
@@ -702,9 +702,9 @@ function Home({ s }) {
                   : missing ? (s.micUID?"选定的麦克风已断开，请重新接入或切换麦克风。":"接入麦克风，或在下方选择输入设备。") : !s.connected && s.microphone
                     ? "允许 meo 控制输入框，才能用快捷键写入文字。"
                     : !s.microphone
-                      ? "允许使用麦克风后，就可以说话了。"
+                      ? mac?"允许使用麦克风后，就可以说话了。":"连接麦克风后就能听写，也可以先试听示例。"
                       : !s.ready
-                        ? "系统语音资源准备完成后即可本机听写。"
+                        ? mac?"系统语音资源准备完成后即可本机听写。":"正在加载本机识别模型，请稍候。"
                         : "恢复后即可在其他应用里听写。"}
             </p>
             <div className="desk-buttons">
@@ -752,9 +752,9 @@ function Home({ s }) {
         </div>
       )}
       <div className="device-line">
-        {mac && s.microphone && s.micOptions ? <><Mic/><MicPicker s={s}/></> : <span title={s.inputDevice}>
+        {s.microphone && s.micOptions ? <><Mic/><MicPicker s={s}/></> : <span title={s.inputDevice}>
           <Mic />
-          {s.microphone ? s.inputDevice || "系统默认麦克风" : "麦克风未开启"}
+          {s.microphone ? s.inputDevice || "系统默认麦克风" : mac?"麦克风未开启":"无输入设备"}
         </span>}
         {!s.connected && s.microphone && s.ready && !busy ? (
           <button onClick={local}>仅在此听写</button>
@@ -826,7 +826,7 @@ function Collection({ s, index }) {
             ? "有错听写法的词条会自动纠正，识别提示只辅助本机听写。"
             : "单独说出口令，整句展开为常用文字。"}
       </p>
-      {index===2 && s.platform==="mac" && <>
+      {index===2 && <>
         <Row label="自动学习错词" help={s.protected ? "声纹通过后，30 秒内在原输入框改正同音词或近音公司名可自动入库。只删除不学。":"开启声纹过滤后生效，只学习本人的听写。"}>
           <Toggle label="自动学习错词" checked={!!s.autoLearn} set={v=>pref("autoLearn",v)} disabled={s.active}/>
         </Row>
@@ -851,7 +851,7 @@ function Collection({ s, index }) {
         />
         {!!query && <Icon label="清空搜索" icon={X} onClick={() => set("")} />}
       </label>
-      {index===1 && s.platform==="mac" && !!list.length && <div className="history-filter"><Segment label="筛选听写" items={["全部","长段","待处理","语音翻译","语音提问"]} value={filter} set={v=>{setFilter(v);go(0)}}/></div>}
+      {index===1 && !!list.length && <div className="history-filter"><Segment label="筛选听写" items={["全部","长段","待处理","语音翻译","语音提问"]} value={filter} set={v=>{setFilter(v);go(0)}}/></div>}
       {filtered.length ? (
         <Items s={s} items={filtered.slice(p * 20, p * 20 + 20)} kind={kind} />
       ) : (
@@ -974,7 +974,7 @@ function Voice({ s }) {
         </section>
       ) : (
         <>
-          {s.hasVoice && s.platform==="mac" && <Row label="试说一句" help={s.voiceHint || ((s.inputDevice || "系统麦克风")+" · 仅核验，不写入、不更新声纹")}>
+          {s.hasVoice && <Row label="试说一句" help={s.voiceHint || ((s.inputDevice || "系统麦克风")+" · 仅核验，不写入、不更新声纹")}>
             <button className="secondary" disabled={busy||!s.modelReady} onClick={()=>post(s.microphone?"verifyVoice":"mic")}><Mic/>{s.microphone?"开始试说":"开启麦克风"}</button>
           </Row>}
           {!s.hasVoice && s.modelReady && s.platform === "mac" && (
@@ -990,9 +990,7 @@ function Voice({ s }) {
           <Row
             label="声纹过滤"
             help={
-              s.platform==="mac" ? "只转写与你声纹匹配的片段，其他人插话时继续收音。" : s.protected
-                ? "通过核验后才会显示和写入文字"
-                : "开启后，只接收与你声纹相符的听写"
+              "只转写与你声纹匹配的片段，其他人插话时继续收音。"
             }
           >
             <Toggle
@@ -1018,7 +1016,7 @@ function Voice({ s }) {
                 )}
                 <b>{x}</b>
                 <small>
-                  {s.platform==="mac" ? (i ? "提高匹配要求，可能漏掉较短的回答" : "逐段匹配，跳过他人说话和重叠部分") : (i ? "逐段严格匹配，适合多人环境" : "短句高置信匹配，长句交叉核验")}
+                  {i ? "提高匹配要求，可能漏掉较短的回答" : "逐段匹配，跳过他人说话和重叠部分"}
                 </small>
                 <span className="radio">{s.strict === !!i && <Check />}</span>
               </button>
@@ -1026,7 +1024,7 @@ function Voice({ s }) {
           </div>
           <footer className="privacy">
             <Lock />
-            {s.platform==="mac" ? "录音不保存。多人同时说话时，可能漏掉或误收部分内容。" : "录音不落盘。未通过核验的整段不会发送给 DeepSeek。"}
+            {"录音不保存。多人同时说话时，可能漏掉或误收部分内容。"}
             {s.hasVoice && (
               <button
                 className="dangerText"
@@ -1119,7 +1117,7 @@ function Personalize({s}) {
       </div>
     </>:pane==="按应用"?<>
       <div className="app-picker"><Pick label="选择应用" items={choices.map(x=>[x.id,x.name])} value={key} set={chooseApp} disabled={disabled}/>
-        <button className="link" disabled={disabled} aria-expanded={adding} onClick={()=>showSite(!adding)}>{!adding&&<Plus/>}{adding?"取消":"添加网站"}</button>
+        {s.platform==="mac"&&<button className="link" disabled={disabled} aria-expanded={adding} onClick={()=>showSite(!adding)}>{!adding&&<Plus/>}{adding?"取消":"添加网站"}</button>}
         <button className="link" disabled={disabled} onClick={()=>post("pickApp")}><Plus/>添加应用</button>
       </div>
       {adding&&<div className="site-entry">
@@ -1134,7 +1132,7 @@ function Personalize({s}) {
       <Row label="优先领域" help={key?.startsWith("web:")?"只匹配当前域名":"只对这个应用生效"}>
         <Pick label="优先领域" items={[[ "all","跟随常用领域"],["无","不使用领域词"],...packs.map(x=>x.name)]} value={rule.field||"all"} disabled={disabled} set={v=>change("field",v==="all"?"":v)}/>
       </Row>
-      <Row label={key?.startsWith("web:")?"此网站仅用本机":"此应用仅用本机"} help={key?.startsWith("web:")?"浏览器的离线限制始终优先。":"关闭该应用的在线校对、翻译和语音提问。"}>
+      <Row label={key?.startsWith("web:")?"此网站仅用本机":"此应用仅用本机"} help={key?.startsWith("web:")?"浏览器的离线限制始终优先。":"关闭该应用的联网处理。"}>
         <Toggle label={key?.startsWith("web:")?"此网站仅用本机":"此应用仅用本机"} disabled={disabled} checked={rule.localOnly} set={v=>change("localOnly",v)}/>
       </Row>
       {(!!currentApp?.count||memories.length>0)&&<Row label={currentApp.signals?.join(" · ")||"正在学习"} help={currentApp.count+" 次文风调整"}>
@@ -1142,7 +1140,7 @@ function Personalize({s}) {
       </Row>}
       {key?.startsWith("web:")&&<Row label="移除网站" help="同时清除这个网站的文风偏好。"><button className="link" disabled={disabled} onClick={()=>{if(confirm==="remove"+key){post("removeSite",key);select("com.openai.codex");setConfirm("")}else setConfirm("remove"+key)}}>{confirm==="remove"+key?"确认移除":"移除"}</button></Row>}
     </>:<>
-      <Row label="单次时长" help="最后一分钟倒计时，到时自动收尾。">
+      <Row label="单次时长" help="到时自动收尾。">
         <Pick label="单次时长" items={[5,10,15,25].map(n=>[String(n),n+" 分钟"])} value={String(p.minutes||15)} set={v=>pref("minutes",v)} disabled={disabled}/>
       </Row>
       <Row label="长段自动分段" help="按自然句末换段，已有换行会保留。">{switcher("autoParagraphs","长段自动分段")}</Row>
@@ -1165,6 +1163,7 @@ function Settings({ s }) {
       disabled={disabled || s.active}
     />
   );
+  effect(()=>{if(win&&s.tabHint==="关于") {setTab("关于");window.receive({tabHint:"输入"})}},[s.tabHint]);
   const switcher = (label, field, disabled = false) => (
     <Toggle
       label={label}
@@ -1184,7 +1183,7 @@ function Settings({ s }) {
     <>
       <Heading title="设置" />
       <div className="tabs">
-        {["输入", ...(!win ? ["快捷操作"] : []), "文字处理", "隐私", ...(!win?["关于"]:[])].map(
+        {["输入", "快捷操作", "文字处理", "隐私", "关于"].map(
           (t) => (
             <button
               key={t}
@@ -1208,14 +1207,18 @@ function Settings({ s }) {
       >
         {tab === "关于" ? <>
           <div className="about-mark"><Logo/><div><h2>meo 语音输入</h2><small>版本 {s.version}</small></div>
-            <button className="secondary" disabled={s.active} onClick={()=>post("checkUpdate")}><RefreshCw/>检查更新</button>
+            {<button className="secondary" disabled={s.active||s.checking} onClick={()=>post("checkUpdate")}><RefreshCw/>检查更新</button>}
           </div>
-          <Row label="自动检查更新" help="每天检查一次，安装前会征求你的同意。"><Toggle label="自动检查更新" checked={!!s.updateChecks} set={v=>post("updateChecks",v)}/></Row>
+          {win && !!s.updateMessage && <Row label={s.updateMessage} help={s.nextVersion?"下载完成并验证签名后重新启动。":""}>
+            {s.nextVersion&&!s.checking&&<button className="primary" disabled={s.active||s.enrolling} onClick={()=>openDialog({kind:"installUpdate"})}>下载并安装</button>}
+          </Row>}
+          {<Row label="自动检查更新" help="每天检查一次，安装前会征求你的同意。"><Toggle label="自动检查更新" checked={!!s.updateChecks} set={v=>post("updateChecks",v)}/></Row>}
           <Row label="使用引导" help="检查权限、试听示例或设置 DeepSeek。"><button disabled={s.active} className="secondary" onClick={()=>post("setup","open")}>重新查看</button></Row>
           <Row label="开源项目" help="查看源码、版本说明和问题反馈。"><button className="link" onClick={()=>post("project")}>GitHub<ArrowUpRight/></button></Row>
           </>:tab === "输入" ? (
           <>
-            {!win && s.microphone && s.micOptions && <Row label="输入麦克风" help="仅用于 meo 听写和声纹，不改变系统播放设备。"><MicPicker s={s}/></Row>}
+            {s.microphone && s.micOptions && <Row label="输入麦克风" help="仅用于 meo 听写和声纹，不改变系统播放设备。"><MicPicker s={s}/></Row>}
+            {win && !s.microphone && <Row icon={Mic} label="输入麦克风" help="未检测到输入设备，连接后会自动刷新。"><button className="secondary" onClick={()=>post("sound")}>声音设置<ArrowUpRight/></button></Row>}
             <Row
               label="听写快捷键"
               help={
@@ -1390,11 +1393,11 @@ function Settings({ s }) {
               {choose(
                 "表达风格",
                 "writing",
-                win ? ["自然口吻", "聊天短句", "分点记录"] : styles,
+                styles,
                 s.mode === "本机听写",
               )}
             </Row>
-            {!win && <Row label="文风与行业" help="按应用调整语气、专业词和长段设置"><button className="link" onClick={()=>post("page","文风与行业")}>管理偏好<ChevronRight/></button></Row>}
+            {<Row label="文风与行业" help="按应用调整语气、专业词和长段设置"><button className="link" onClick={()=>post("page","文风与行业")}>管理偏好<ChevronRight/></button></Row>}
             <Row
               icon={KeyRound}
               label="DeepSeek"
@@ -1478,6 +1481,7 @@ function Settings({ s }) {
   );
 }
 const confirmations = {
+  installUpdate:["安装新版本？","下载并验证后重启 meo，保留个人配置。未开启本机保存的临时记录会在退出时清空。","下载并重启"],
   importTerms:["导入 noType 词库？","仅在本机读取词典。可信的错听写法会自动纠正，其余作为识别提示。保留已有词条，导入后可撤销。","确认导入"],
   undoImport:["撤销 noType 词库导入？","移除所有从 noType 导入的词条。手动编辑过的词条会保留，原词库不变。","确认撤销"],
   clear: ["清空最近记录？", "不会修改已经输入其他应用的文字。", "清空"],
@@ -1538,6 +1542,7 @@ function Trace({d, restore}) {
       <span>{[d.app,d.receipt,d.verified && "声纹通过"].filter(Boolean).join(" · ") || "处理记录"}</span>
       <span>停止后 {d.ms} 毫秒{d.cloudMS >= 0 ? " · DeepSeek "+d.cloudMS+" 毫秒" : ""}</span>
     </div>
+    {d.verified && (d.skipped>0 || d.overlap>0) && <div className="turn-note"><ShieldCheck size={14}/>已跳过不匹配或不确定的声音{d.overlap>0&&<span>重叠约 {Math.max(.1,d.overlap/1000).toFixed(1)} 秒</span>}</div>}
     {d.timing?.kept>0 && <div className="turn-note"><ShieldCheck size={14}/>
       {d.timing.skipped || d.timing.overlap ? "已跳过不匹配或不确定的声音" : "已按声纹筛选"}
       {d.timing.overlap>0 && <span>重叠约 {Math.max(0.1,d.timing.overlap/1000).toFixed(1)} 秒</span>}
@@ -1545,7 +1550,7 @@ function Trace({d, restore}) {
     {d.timing?.asr!=null && <details className="timings">
       <summary>分段耗时</summary>
       <dl>{[["首个音频包",d.timing.first],["收音时长",d.timing.capture],["停止后转写",d.timing.asr],
-        ["声纹处理（并行）",d.timing.speaker],[d.timing.kept?"停止后筛选":"声纹额外等待",d.timing.gate],["DeepSeek",d.cloudMS],["写入与核对",d.timing.write]]
+        ["声纹处理（并行）",d.timing.speaker],[d.timing.kept||current.platform==="win"?"停止后筛选":"声纹额外等待",d.timing.gate],["DeepSeek",d.cloudMS],["写入与核对",d.timing.write]]
         .filter(([,ms])=>ms!=null && ms>=0).map(([name,ms])=><div key={name}><dt>{name}</dt><dd>{ms} 毫秒</dd></div>)}</dl>
     </details>}
     <div className="stages">
@@ -1557,7 +1562,7 @@ function Trace({d, restore}) {
     </div>
     <div className="trace-head">
       <span role="status">{d.review?.error || (d.review?.recheckText ?"校对完成，可采用或保留原文": (d.cloudMS>=0?"DeepSeek · ":"")+(d.reason || d.source))}</span>
-      {current.platform==="mac" && current.mode!=="本机听写" && !current.profile?.rules?.[d.appID]?.localOnly && !d.localOnly && d.receipt && ["智能整理","本机","保留原文"].includes(d.source) &&
+      {current.mode!=="本机听写" && !current.profile?.rules?.[d.appID]?.localOnly && !d.localOnly && d.receipt && ["智能整理","本机","保留原文"].includes(d.source) &&
         <button type="button" className="link" disabled={d.waiting} onClick={()=>{
           openDialog(v=>({...v,waiting:true,review:null}));
           post("recheck",{id:d.id});
@@ -1574,14 +1579,14 @@ function Sheet({ d, close }) {
   const [a, setA] = state(d.heard || ""),
     [b, setB] = state(d.written || d.text || ""),
     [learn, setLearn] = state([]);
-  effect(()=>()=>{if (edit && current.platform==="mac")post("cancelRecheck",{id:d.id})},[d.id]);
+  effect(()=>()=>{if (edit)post("cancelRecheck",{id:d.id})},[d.id]);
   const suggestions = d.forText === b.trim() ? d.suggestions || [] : [];
   function change(text) {
     setB(text);
     setLearn([]);
   }
   effect(()=>{
-    if (!edit || current.platform !== "mac" || b.trim()===d.text) return;
+    if (!edit || b.trim()===d.text) return;
     const t=setTimeout(()=>post("suggest",{id:d.id,written:b.trim()}),140);
     return ()=>clearTimeout(t);
   },[b,d.id]);
@@ -1621,7 +1626,7 @@ function Sheet({ d, close }) {
                 aria-label="DeepSeek API Key" placeholder="输入自己的 DeepSeek API Key"
                 value={b}
                 onChange={(e) => setB(e.target.value)}
-              />{current.platform==="mac" && <button type="button" className="link" onClick={()=>post("keyWebsite")}>在 DeepSeek 获取密钥<ArrowUpRight/></button>}</>
+              />{<button type="button" className="link" onClick={()=>post("keyWebsite")}>在 DeepSeek 获取密钥<ArrowUpRight/></button>}</>
             ) : (
               <>
                 {edit ? (
@@ -1683,6 +1688,7 @@ function Sheet({ d, close }) {
   );
 }
 function FirstRun({s}) {
+  const win=s.platform==="win"
   const [played,setPlayed]=state(false)
   const [step,go]=state(0)
   const sample=s.demo && played
@@ -1693,7 +1699,7 @@ function FirstRun({s}) {
   const failed=played && s.phase==="failure"
   const text=failed ? s.message : sample && s.preview ? s.preview : "今天下午三点，把新版发给我。"
   function demo(){setPlayed(true);post("demo")}
-  return <div className="workspace welcome">
+  return <div className={win?"workspace welcome win":"workspace welcome"}>
     <section aria-label="使用引导">
       <div className="welcome-top"><div className="brand"><Logo/><b>meo</b></div>
         <div className="guide-steps">{stages.map((name,i)=><button key={name} disabled={busy} aria-current={step===i?"step":undefined} onClick={()=>go(i)}>{name}</button>)}</div>
@@ -1702,24 +1708,24 @@ function FirstRun({s}) {
       <div className="welcome-scene">
         <Dusk/>
         <div><h1>{["说话就能打字","听听这句话","按你的习惯整理"][step]}</h1>
-        <p>{["从一句话开始，声音留在这台 Mac 上。","先用示例看看听写效果，不打开麦克风。","只用本机听写，也能随时开始。"][step]}</p></div>
+        <p>{[win?"按一下听写键，再按一次把文字写到光标处。":"从一句话开始，声音留在这台 Mac 上。","先用示例看看听写效果，不打开麦克风。","只用本机听写，也能随时开始。"][step]}</p></div>
       </div>
       <motion.div className="walk" key={step} initial={{opacity:0,y:3}} animate={{opacity:1,y:0}} transition={{duration:.16}}>
-        {step===0?<><Row icon={Mic} label="麦克风" help={s.microphone?"选择听写与声纹使用的输入设备。":"允许 meo 在你主动听写时收音。"}>
-          {s.microphone && s.micOptions ? <MicPicker s={s}/> : <button className="secondary" onClick={()=>post("mic")}>允许麦克风</button>}
+        {step===0?<><Row icon={Mic} label="麦克风" help={s.microphone?"选择听写与声纹使用的输入设备。":win?"未检测到输入设备。连接麦克风后会自动刷新。":"允许 meo 在你主动听写时收音。"}>
+          {s.microphone && s.micOptions ? <MicPicker s={s}/> : <button className="secondary" onClick={()=>post("mic")}>{win?"打开声音设置":"允许麦克风"}</button>}
         </Row>
-        <Row icon={Keyboard} label="辅助功能" help="用全局快捷键开始听写，把结果写到其他应用的光标处。">
-          {s.connected?<span className="good"><CheckCircle2/> 已开启</span>:<button className="secondary" onClick={()=>post("access")}>打开系统设置<ArrowUpRight/></button>}
+        <Row icon={Keyboard} label={win?<>听写键 <kbd>{s.key}</kbd></>:"辅助功能"} help={win?(s.key==="·"?"在数字 1 左边，可在设置中更改。":"可在设置中更改快捷键或触发方式。"):"用全局快捷键开始听写，把结果写到其他应用的光标处。"}>
+          {s.connected?<span className="good"><CheckCircle2/> 已开启</span>:<button className="secondary" onClick={()=>post("access")}>{win?"重新连接":"打开系统设置"}<ArrowUpRight/></button>}
         </Row>
-        <Row icon={Globe} label="本机识别" help={s.ready?"语言资源已就绪，可在设置里切换语言。":"需要系统语音资源，下载后可离线使用。"}>
-          {s.ready?<span className="good"><CheckCircle2/> 已就绪</span>:<button disabled={s.downloading} className="secondary" onClick={()=>post("language")}>{s.downloading?"正在下载…":"准备语言资源"}</button>}
+        <Row icon={Globe} label="本机识别" help={s.ready?"语言资源已就绪，可在设置里切换语言。":win?"正在准备离线模型，首次打开需要一点时间。":"需要系统语音资源，下载后可离线使用。"}>
+          {s.ready?<span className="good"><CheckCircle2/> 已就绪</span>:<button disabled={s.downloading||win} className="secondary" onClick={()=>post("language")}>{win?"正在准备…":s.downloading?"正在下载…":"准备语言资源"}</button>}
         </Row></>:step===1?<><div className="sample-line" aria-live="polite">
           <small>{failed?"试听失败":busy?"正在听写":sample&&s.preview?"本机识别结果":"示例原文"}</small><p>{text}</p>
-          <button className="secondary" disabled={busy&&!sample||s.downloading} onClick={()=>busy?post("cancel"):s.ready?demo():post("language")}>
-            {busy?<Square/>:<Volume2/>}{busy?"停止示例":s.downloading?"正在下载…":!s.ready?"准备语言资源":failed?"重试":played?"再听一次":"试听示例"}</button>
-          </div><Row icon={Keyboard} label={<>听写键 <kbd>{s.key}</kbd></>} help={!canSpeak?"目前仅能试听。请先确认麦克风和本机识别已就绪。":!s.connected?"可在 meo 内听写。跨应用输入需要开启辅助功能。":s.paused?"听写键已暂停，可在首页左下角恢复。":s.gesture==="按住说话"?"在输入框里按住听写键说话，松开后输入。":("在输入框里按一次开始，再按一次写入。"+(s.key==="·"?"这个键在数字 1 左边。":""))}/>
+          <button className="secondary" disabled={busy&&!sample||s.downloading||win&&!s.ready} onClick={()=>busy?post("cancel"):s.ready?demo():post("language")}>
+            {busy?<Square/>:<Volume2/>}{busy?"停止示例":s.downloading?"正在下载…":!s.ready?(win?"正在准备…":"准备语言资源"):failed?"重试":played?"再听一次":"试听示例"}</button>
+          </div><Row icon={Keyboard} label={<>听写键 <kbd>{s.key}</kbd></>} help={!canSpeak?"目前仅能试听。请先确认麦克风和本机识别已就绪。":!s.connected?(win?"可在 meo 内听写，或返回上一步重新连接听写键。":"可在 meo 内听写。跨应用输入需要开启辅助功能。"):s.paused?"听写键已暂停，可在首页左下角恢复。":s.gesture==="按住说话"?"在输入框里按住听写键说话，松开后输入。":("在输入框里按一次开始，再按一次写入。"+(s.key==="·"?"这个键在数字 1 左边。":""))}/>
         </>:<>
-          <Row icon={KeyRound} label="DeepSeek 校对" help={s.saved?(s.mode==="本机听写"?"已保存。选择智能整理或每句整理后生效。":"密钥已存入这台 Mac 的钥匙串。"):"可选。使用自己的 API Key，按量付费。"}>
+          <Row icon={KeyRound} label="DeepSeek 校对" help={s.saved?(s.mode==="本机听写"?"已保存。选择智能整理或每句整理后生效。":win?"密钥已由当前 Windows 账户加密保存。":"密钥已存入这台 Mac 的钥匙串。"):"可选。使用自己的 API Key，按量付费。"}>
             <button className="secondary" onClick={()=>openDialog({kind:"key"})}>{s.saved?"更换密钥":"添加密钥"}</button>
           </Row>
           <Row icon={PenLine} label="整理方式" help={s.mode==="本机听写"?"本机识别和词典纠正，不向 DeepSeek 发送文字。":s.mode==="每句整理"?"每句话的文字都交给 DeepSeek 校对。":"短句直接输入，长句和疑似错词按需校对。"}>
@@ -1762,7 +1768,7 @@ function Studio() {
   const i = pages.indexOf(s.page);
   return (
     <MotionConfig reducedMotion="user">
-      {s.setup && s.platform==="mac" && (!s.active || s.demo) ? <FirstRun s={s}/> : <Workspace s={s} post={post} Logo={Logo}>
+      {s.setup && (!s.active || s.demo) ? <FirstRun s={s}/> : <Workspace s={s} post={post} Logo={Logo}>
       <main data-page={s.page}>
         <div className="page" key={s.page}>
           {i === 0 ? (

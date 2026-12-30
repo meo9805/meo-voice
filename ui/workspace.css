@@ -199,3 +199,7 @@
 .about-mark>svg{height:48px;width:48px}
 .about-mark h2{margin-bottom:3px}
 .welcome kbd{display:inline-block;min-width:28px;padding:1px 7px;margin-left:6px;text-align:center;border-radius:6px;box-shadow:0 1px 0 var(--line);background:var(--key);border:1px solid var(--line);font:600 15px system-ui}
+.workspace.win,.workspace.win button,.workspace.win input,.workspace.win textarea{font-family:"Segoe UI Variable Text","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+.workspace.win .destination,.workspace.win .row strong{font-size:14px}
+.workspace.win .row small,.workspace.win .guide p{font-size:13px}
+.workspace.win .guide h2{letter-spacing:0}

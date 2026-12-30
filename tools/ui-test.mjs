@@ -259,7 +259,11 @@ try {
   await p.keyboard.press("Escape");
   await p.evaluate(()=>window.receive({page:"听写",platform:"win",theme:"浅色",key:"Ctrl",lang:"auto",actions:{}}));
   await shot("win-home");
-  assert.equal(await p.locator(".primary-nav").getByText("学习记录").count(),0);
+  assert.equal(await p.locator(".primary-nav").getByText("学习记录").count(),1);
+  await tab("学习记录");await p.getByRole("heading",{name:"学习记录",exact:true}).waitFor();
+  await tab("设置");await press("关于");await press("检查更新");
+  await p.evaluate(()=>window.receive({nextVersion:"1.11.2",updateMessage:"发现新版本 1.11.2"}));
+  await press("下载并安装");await p.getByRole("button",{name:"下载并重启"}).waitFor();await p.keyboard.press("Escape");
   await p.evaluate(()=>window.receive({platform:"mac",lang:"zh_CN",key:"·"}));
   await p.evaluate(()=>window.receive({page:"最近记录",theme:"浅色",entries:[{id:"long",date:Date.now(),text:"开会前先发一份选片给设计师。".repeat(11),app:"测试文稿",source:"保留原文",receipt:"已输入",verified:true,reason:"请求超时",ms:4010,cloudMS:4000}]}));
   await p.getByText("声纹通过").waitFor();

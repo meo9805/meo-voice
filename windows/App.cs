@@ -18,16 +18,24 @@ using NAudio.Wave;
 using Forms = System.Windows.Forms;
 using Color = System.Windows.Media.Color;
 
-sealed class Studio : Window
+sealed partial class Studio : Window
 {
     [STAThread]
     public static void Main(string[] args)
     {
+        if(args.SequenceEqual(new[]{"--check-update"})){ProbeUpdate().GetAwaiter().GetResult();return;}
+        if(args.Length==2&&args[0]=="--verify-update"&&File.Exists(Path.Combine(AppContext.BaseDirectory,"release.json"))){
+            LocalEngine.Verify();File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"updated.txt"),Updates.Current.ToString(4));return;
+        }
+        Updates.WaitForExit(args);
+        if(args.Length==0&&Updates.Follow())return;
         using var mutex = new Mutex(true, @"Local\MeoVoiceDesktop12" + (args.Contains("--check") ? "QA" : ""), out bool owner);
-        if (!owner) return;
+        using var reopen=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\MeoVoiceReveal12"+(args.Contains("--check")?"QA":""));
+        if (!owner) {reopen.Set();return;}
         var app = new Application();
         var w = new Studio(args.Contains("--check"));
-        app.Run(w);
+        var wake=ThreadPool.RegisterWaitForSingleObject(reopen,(_,_)=>w.Dispatcher.BeginInvoke(w.Reveal),null,Timeout.Infinite,false);
+        try {app.Run(w);} finally {wake.Unregister(null);}
     }
     readonly bool test;
     readonly Config cfg;
@@ -40,7 +48,25 @@ sealed class Studio : Window
     readonly TextBlock status = new() { Foreground = Brushes.White, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
     readonly System.Windows.Shapes.Rectangle[] bars = new System.Windows.Shapes.Rectangle[23];
     string page = "听写", phase = "idle", preview = "", message = "", source = "";
-    bool ready, connected, demo, enrolling, quitting, manual;
+    bool ready, connected, demo, enrolling, quitting, manual, setup, needsReview;
+    string destinationName = "", purpose="",voiceHint="";
+    readonly Dictionary<string,int> times=new();
+    bool checkingVoice;
+    readonly DispatcherTimer deviceTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    record Device(string uid,string name,int index);
+    Device[] devices = Array.Empty<Device>();
+    int Input() => cfg.Mic.Length == 0 ? -1 : devices.Count(x=>x.uid==cfg.Mic)==1 ? devices.First(x=>x.uid==cfg.Mic).index : -2;
+    void RefreshDevices()
+    {
+        if (wave != null) return;
+        try {
+            var list = Enumerable.Range(0,WaveIn.DeviceCount).Select(index => {
+                var info=WaveIn.GetCapabilities(index);
+                return new Device(info.NameGuid.ToString()+"-"+info.ProductName,info.ProductName,index);
+            }).ToArray();
+            if(!devices.SequenceEqual(list)) {devices=list;Push();}
+        } catch {if(devices.Length>0){devices=Array.Empty<Device>();Push();}}
+    }
     bool active => phase is "recording" or "finishing" or "polishing";
     long start, stamp;
     static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -48,6 +74,7 @@ sealed class Studio : Window
     readonly double[] levels = new double[35];
     volatile float level;
     WaveInEvent? wave;
+    System.Media.SoundPlayer? playback;
     readonly List<float> buffer = new();
     CancellationTokenSource? operation;
     Destination? target;
@@ -60,7 +87,10 @@ sealed class Studio : Window
         test = testing;
         Title = "meo 语音输入"; Width = 972; Height = 715; MinWidth = 825; MinHeight = 615; WindowStartupLocation = WindowStartupLocation.CenterScreen; Content = browser;
         try { cfg = test ? new() : Config.Load(); } catch { MessageBox.Show("无法解密本机数据。请用原 Windows 账户启动，原配置未被覆盖。"); Environment.Exit(1); throw; }
+        setup=!cfg.SetupComplete;
         keys = new(cfg, Press, Cancel, Notice);
+        keys.InvokeAction=Quick;
+        deviceTimer.Tick += (_,_) => RefreshDevices();
         hud = new Window { Width = 342, Height = 62, WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent, Topmost = true };
         var line = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -70,7 +100,7 @@ sealed class Studio : Window
         ticker.Tick += (_, _) => Tick();
         Loaded += async (_, _) => { try { await Init(); } catch (Exception ex) { Error(ex); } };
         Closing += (_, e) => { if (!quitting && !test) { e.Cancel = true; Hide(); if (enrolling || manual) Cancel(); } };
-        Closed += (_, _) => { keys.Dispose(); tray.Dispose(); browser.Dispose(); StopMic(); hud.Close(); };
+        Closed += (_, _) => { deviceTimer.Stop(); keys.Dispose(); tray.Dispose(); browser.Dispose(); StopMic(); hud.Close(); };
         Activated += (_, _) => { if (connected) Push(); };
         Deactivated += (_, _) => { if (keys.Capture) { keys.Capture = false; Push(); } };
     }
@@ -83,7 +113,7 @@ sealed class Studio : Window
     async Task Init()
     {
         hwnd = new WindowInteropHelper(this).Handle; keys.Owner = hwnd;
-        var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MeoVoice", test ? "WebQA" : "Web");
+        var profile = test ? FileAt("WebQA") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MeoVoice", "Web");
         var env = await CoreWebView2Environment.CreateAsync(null, profile);
         await browser.EnsureCoreWebView2Async(env);
         var web = browser.CoreWebView2;
@@ -105,23 +135,48 @@ sealed class Studio : Window
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("打开 meo 语音输入", null, (_, _) => Reveal());
             menu.Items.Add("暂停 / 恢复听写键", null, (_, _) => { if (!active) keys.Paused = !keys.Paused; Push(); });
+            menu.Items.Add("使用引导", null, (_, _) => { if (!active && !enrolling) {setup=true; Reveal(); Push();} });
+            menu.Items.Add("检查更新",null,async (_,_)=>{Reveal();page="设置";setup=false;Push();Send(new{tabHint="关于"});await CheckUpdates();});
+            checkTimer.Tick+=async (_,_)=>{if(cfg.UpdateChecks)await CheckUpdates(true);};
+            checkTimer.Start();
             menu.Items.Add("退出", null, (_, _) => { quitting = true; Application.Current.Shutdown(); });
             tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Reveal();
         }
+        RefreshDevices();deviceTimer.Start();
         await Task.Run(() => { LocalEngine.Verify(); engine.Prepare(cfg.Language); });
         ready = true;
         keys.Connect();
         Push();
-        if (test) await Check();
+        if (test) await Check();else if(cfg.UpdateChecks) _=CheckUpdates(true);
     }
-    void Reveal() { Show(); WindowState = WindowState.Normal; Activate(); }
+    void Reveal() { if(quitting)return;Show(); WindowState = WindowState.Normal; Activate(); }
     void Save() { if (!test) { try { cfg.Save(); } catch { Notify("未能保存到本机"); } } }
     void Send(object obj) { if (connected) browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(obj)); }
     void Notify(string text) => Send(new { notice = text });
     void Notice(string text) { Save(); Push(); Notify(text); }
     void Push()
     {
-        Send(new { platform = "win", page, phase, active, start, preview, title, message, demo, enrolling, progress, ready, connected = keys.Ready, microphone = WaveIn.DeviceCount > 0, @protected = cfg.Guard, strict = cfg.Strict, hasVoice = cfg.Profile != null, theme = cfg.Theme, lang = cfg.Language, modelReady = true, writing = cfg.Style, mode = cfg.Mode, remember = cfg.Remember, chime = cfg.Chime, saved = cfg.Token.Length > 0, terms = cfg.Terms, phrases = cfg.Phrases, entries = cfg.Entries, key = cfg.Key, gesture = cfg.Gesture, capturing = keys.Capture, paused = keys.Paused });
+        var selected=Input();
+        var choices=devices.GroupBy(x=>x.uid).Where(g=>g.Count()==1).Select(g=>new {g.First().uid,g.First().name}).ToArray();
+        Send(new { platform = "win", setup,version=Updates.Display,updateChecks=cfg.UpdateChecks,checking,updateMessage,nextVersion=pending==null?"":Updates.Describe(pending),
+            actions=cfg.Actions.ToDictionary(x=>x.Key,x=>KeyboardHook.Label(x.Value.Code,x.Value.Mods)),translation=cfg.Translation,capturingAction=keys.Capture?keys.ActionName:"",purpose,checkingVoice,voiceHint,profile=cfg.ProfileSettings,semantic=cfg.ProfileSettings.semantic,autoLearn=cfg.AutoLearn,
+            appChoices=AppChoices(),fields=Learning.Packs.Select(x=>new{x.name,words=x.text.Split(' ')}),
+            learnedIDs=cfg.Terms.Where(t=>t.learned).Select(t=>t.id),learnedWords=cfg.Terms.Where(t=>batch.Contains(t.id)).Select(t=>t.written),
+            currentStyle=Learning.Style(cfg,appId),localOnly=Learning.Offline(cfg,appId),secondsLeft=Math.Max(0,cfg.ProfileSettings.minutes*60-(Now-start)/1000), needsReview, destinationName, micOptions=choices, micUID=cfg.Mic, micName=cfg.MicName, inputDevice=selected==-2 ? "未检测到输入设备" : selected==-1 ? "" : devices[selected].name, page, phase, active, start, preview, title, message, demo, enrolling, progress, ready, connected = keys.Ready, microphone = devices.Length > 0, @protected = cfg.Guard, strict = cfg.Strict, hasVoice = cfg.Profile != null, theme = cfg.Theme, lang = cfg.Language, modelReady = true, writing = cfg.Style, mode = cfg.Mode, remember = cfg.Remember, chime = cfg.Chime, saved = cfg.Token.Length > 0, terms = cfg.Terms, phrases = cfg.Phrases, entries = cfg.Entries, key = cfg.Key, gesture = cfg.Gesture, capturing = keys.Capture, paused = keys.Paused });
+    }
+    async void Quick(string action){
+        if(test||keys.Paused||enrolling||keys.Capture)return;
+        if(phase=="recording"&&action==purpose){Finish();return;}
+        if(active)return;
+        if(action=="粘贴上一条"){
+            observation?.Cancel();
+            var entry=cfg.Entries.FirstOrDefault();
+            var dest=Destination.Read(hwnd);
+            if(entry==null||dest==null){Reveal();Notify("请先听写并选中可编辑的输入框");return;}
+            var sent=dest.Write(entry.text);
+            await Task.Delay(160);
+            if(!sent||!dest.Confirmed(entry.text)){Reveal();Notify("未确认写入，请先检查输入框");}
+        }else if(action is "语音翻译" or "语音提问")Begin(false,false,false,action);
     }
     void Press(bool down)
     {
@@ -138,32 +193,43 @@ sealed class Studio : Window
             if (cfg.Gesture == "按住说话" || Environment.TickCount64 - stamp >= 310) Finish(); stamp = 0;
         }
     }
-    void Begin(bool local, bool sample, bool enroll)
+    void Begin(bool local, bool sample, bool enroll,string action="")
     {
         if (!ready || active || enrolling) return;
-        if (!test && !sample && WaveIn.DeviceCount == 0) { page = "听写"; Fail("未检测到麦克风，请连接输入设备"); Reveal(); return; }
+        RefreshDevices();
+        if(!sample && !test && !local)setup=false;
+        if (!test && !sample && Input()==-2) {page="听写";Fail("所选麦克风已断开或重名，请重新选择");Reveal();return;}
+        if (!test && !sample && devices.Length == 0) { page = "听写"; Fail("未检测到麦克风，请连接输入设备"); Reveal(); return; }
+        observation?.Cancel();review?.Cancel();
         target = local || enroll || sample ? null : Destination.Read(hwnd);
+        appId=local||enroll||sample?Learning.Self:target?.AppId??"unknown";
+        if(action is "语音翻译" or "语音提问" && (cfg.Mode=="本机听写"||cfg.Token==""||Learning.Offline(cfg,appId))){
+            Reveal();Notify("当前应用仅本机处理，或尚未启用 DeepSeek");return;
+        }
+        checkingVoice=action=="verify";purpose=enroll?"":action;
+        needsReview=false;
+        destinationName=local || enroll || sample ? "" : LabelFor(appId);
         manual = local; demo = sample; enrolling = enroll; progress = 0; preview = ""; source = ""; message = "";
         operation?.Cancel(); operation = new();
-        start = Now; phase = enroll ? "idle" : "recording"; keys.Active = true;
+        times.Clear();start = Now; phase = enroll ? "idle" : "recording"; keys.Active = true;
         buffer.Clear(); Array.Clear(levels); level = 0;
         try
         {
             if (test || demo)
             {
                 buffer.AddRange(LocalEngine.Read(FileAt("sample.wav")));
-                if (!test) { var play = new System.Media.SoundPlayer(FileAt("sample.wav")); play.Play(); }
+                if (!test) { playback = new System.Media.SoundPlayer(FileAt("sample.wav")); playback.Play(); }
             }
             else
             {
-                var input = new WaveInEvent { WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 45, NumberOfBuffers = 4 };
+                var input = new WaveInEvent { DeviceNumber=Input(), WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 45, NumberOfBuffers = 4 };
                 wave = input;
                 input.DataAvailable += (_, e) =>
                 {
                     var f = LocalEngine.Pcm(e.Buffer, e.BytesRecorded);
                     lock (buffer) { if (input != wave) return; buffer.AddRange(f); level = f.Length == 0 ? 0 : Math.Min(1, MathF.Sqrt(f.Sum(v => v * v) / f.Length) * 9); }
                 };
-                input.RecordingStopped += (_, e) => { if (e.Exception != null) Dispatcher.BeginInvoke(() => { if (input == wave) Fail("麦克风已断开"); }); };
+                input.RecordingStopped += (_, e) => { Dispatcher.BeginInvoke(() => { if (input == wave) Fail("麦克风已断开"); }); };
                 input.StartRecording();
             }
         }
@@ -189,12 +255,12 @@ sealed class Studio : Window
         Array.Copy(levels, 1, levels, 0, levels.Length - 1); levels[^1] = level;
         for (int i = 0; i < bars.Length; i++) bars[i].Height = Math.Max(3, levels[i + 12] * 29);
         status.Text = "正在听   " + TimeSpan.FromMilliseconds(elapsed).ToString(@"mm\:ss");
-        if (enrolling) { progress = Math.Min(1, elapsed / 8000d); Send(new { levels, progress }); } else Send(new { levels });
-        if (elapsed > 120000 || enrolling && progress >= 1 || demo && elapsed >= buffer.Count / 16) Finish();
+        if (enrolling) { progress = Math.Min(1, elapsed / (checkingVoice?4500d:8000d)); Send(new { levels, progress }); } else Send(new { levels });
+        if (elapsed > cfg.ProfileSettings.minutes*60000L || enrolling && progress >= 1 || demo && elapsed >= buffer.Count / 16) Finish();
     }
     void StopMic()
     {
-        ticker.Stop();
+        ticker.Stop(); playback?.Stop();playback?.Dispose();playback=null;
         var input = wave; wave = null;
         if (input != null) { try { input.StopRecording(); } finally { input.Dispose(); } }
     }
@@ -222,26 +288,52 @@ sealed class Studio : Window
         {
             if (enrollment)
             {
+                if(checkingVoice && cfg.Profile!=null){
+                    var f=await Task.Run(()=>engine.Filter(pcm,cfg.Profile,cfg.Strict,token));token.ThrowIfCancellationRequested();
+                    voiceHint=f.audio.Length>0?"匹配通过 · 未更新声纹":"未听清你的声音，请重试";
+                    Cancel();return;
+                }
                 var vector = await Task.Run(() => engine.Enroll(pcm, token)); token.ThrowIfCancellationRequested();
-                cfg.Profile = vector; cfg.Guard = true; Cancel(); Notice("声纹已保存，过滤已开启"); return;
+                voiceHint=""; cfg.Profile = vector; cfg.Guard = true; Cancel(); Notice("声纹已保存，过滤已开启"); return;
             }
+            times["capture"]=(int)Math.Clamp(Now-start,0,int.MaxValue);
+            int skipped=0,overlap=0;
             if (cfg.Guard && !demo)
             {
-                if (cfg.Profile == null || !await Task.Run(() => engine.Accept(pcm, cfg.Profile, cfg.Strict, token))) { token.ThrowIfCancellationRequested(); Fail("声纹未通过，未写入"); return; }
+                if (cfg.Profile == null) {Fail("声纹不可用，请重新录入");return;}
+                (pcm,skipped,overlap)=await Task.Run(()=>engine.Filter(pcm,cfg.Profile,cfg.Strict,token));
+                if (pcm.Length==0) { token.ThrowIfCancellationRequested(); Fail("声纹未通过，未写入"); return; }
             }
             token.ThrowIfCancellationRequested();
+            int asrStart=(int)watch.ElapsedMilliseconds;
+            if(cfg.Guard&&!demo)times["gate"]=asrStart;
             var raw = await Task.Run(() => engine.Decode(pcm, token)); token.ThrowIfCancellationRequested();
+            times["asr"]=(int)watch.ElapsedMilliseconds-asrStart;
+            int cloudStart=(int)watch.ElapsedMilliseconds;
             if (string.IsNullOrWhiteSpace(raw)) { Fail("没听清，请再说一次"); return; }
-            if (!demo && cfg.Mode != "本机听写") { phase = "polishing"; Push(); }
-            var r = demo ? (raw, "本机") : await LocalEngine.Format(raw, cfg, token);
+            if (!demo && !Learning.Offline(cfg,appId) && cfg.Mode != "本机听写") { phase = "polishing"; Push(); }
+            var r = demo ? (raw,"本机") : purpose!="" ? (await LocalEngine.ActionText(raw,cfg,purpose,token),purpose) : await LocalEngine.Format(raw,cfg,token,appId);
+            if(purpose=="语音提问"){target=null;manual=true;hud.Hide();page="听写";Reveal();}
             token.ThrowIfCancellationRequested();
-            preview = r.Item1; source = r.Item2;
-            bool inserted = target?.Write(preview) ?? false;
-            phase = "complete"; keys.Active = false; message = demo ? "示例转写完成" : inserted ? "已输入" : manual ? "可复制到其他应用" : "焦点改变或无法写入，请复制";
+            source = r.Item2;preview = demo||purpose!=""||source=="快捷短语"?r.Item1:Learning.Apply(r.Item1,cfg,appId);
+            int writeStart=(int)watch.ElapsedMilliseconds;
+            int cloudTime=source is "本机" or "快捷短语"?-1:writeStart-cloudStart;
+            bool inserted=false;
+            var dest=target;
+            if(dest!=null && dest.Write(preview)){
+                foreach(int ms in new[]{45,90,180,300}){
+                    await Task.Delay(ms,token);
+                    if(dest.Confirmed(preview)){inserted=true;break;}
+                }
+            }
+            needsReview=!manual&&!demo&&!inserted;
+            phase = "complete"; keys.Active = false; message = demo ? "示例转写完成" : inserted ? "已输入" : manual ? "可复制到其他应用" : "未确认写入，请先检查输入框";
             if (!demo)
             {
-                cfg.Entries.Insert(0, new(Guid.NewGuid().ToString(), raw, preview, Now, source, watch.ElapsedMilliseconds));
-                if (cfg.Entries.Count > 50) cfg.Entries.RemoveAt(50); if (cfg.Remember) Save();
+                if(dest!=null)times["write"]=(int)watch.ElapsedMilliseconds-writeStart;
+                cfg.Entries.Insert(0, new(Guid.NewGuid().ToString(), raw, preview, Now, source, watch.ElapsedMilliseconds, inserted?"已输入":manual?"仅预览":"待核对",cfg.Guard,skipped,overlap,appId,LabelFor(appId),Learning.Offline(cfg,appId),timing:new(times),cloudMS:cloudTime));
+                if(inserted && purpose=="" && dest!=null && source!="快捷短语"){Learning.Spoken(cfg,cfg.Entries[0]); _=WatchEdit(dest,cfg.Entries[0]);}
+                if (cfg.Entries.Count > 50) cfg.Entries.RemoveAt(50); if (cfg.Remember||cfg.Guard) Save();
             }
             Push();
             if (!manual && !demo) { if (inserted) Feedback(message); else { hud.Hide(); Reveal(); } }
@@ -258,26 +350,39 @@ sealed class Studio : Window
         string val = v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
         string Field(string n) => v.ValueKind == JsonValueKind.Object && v.TryGetProperty(n, out var o) ? o.ToString() : "";
         if (a == "ready") { connected = true; Push(); return; }
-        if (a == "page") { keys.Capture = false; if (enrolling) Cancel(); page = val; Push(); return; }
+        if (a == "setup" && !active && !enrolling) {
+            setup=val=="open";
+            if(!setup){cfg.SetupComplete=true;page="听写";Save();}
+            Push();return;
+        }
+        if (a == "page") { if(val=="快捷操作")val="设置";setup=false; keys.Capture = false; if (enrolling) Cancel(); page = val; Push(); return; }
         if (a == "cancel" || a == "abort") { Cancel(); return; }
         if (a == "finish") { Finish(); return; }
         if (a == "copy") { Clipboard.SetText(val); Notify("已复制"); return; }
         if (active || enrolling) return;
         var id = Field("id"); if (id == "") id = Guid.NewGuid().ToString();
         var x = Field("heard"); var y = Field("written");
+        if(HandleLearning(a,v,id,y,val,Field))return;
         switch (a)
         {
+            case "checkUpdate": _=CheckUpdates(); return;
+            case "installUpdate": _=InstallUpdate(); return;
+            case "updateChecks":cfg.UpdateChecks=v.ValueKind==JsonValueKind.True;break;
             case "start": Begin(true, false, false); return;
             case "demo": Begin(true, true, false); return;
+            case "verifyVoice": if(cfg.Profile!=null)Begin(true,false,true,"verify");return;
             case "enroll": Begin(true, false, true); return;
             case "access": keys.Connect(); break;
-            case "mic": Process.Start(new ProcessStartInfo(WaveIn.DeviceCount == 0 ? "ms-settings:sound" : "ms-settings:privacy-microphone") { UseShellExecute = true }); return;
+            case "keyWebsite": Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys") { UseShellExecute=true });return;
+            case "project": Process.Start(new ProcessStartInfo("https://github.com/meo9805/meo-voice") { UseShellExecute=true });return;
+            case "sound": case "mic": Process.Start(new ProcessStartInfo(a=="sound" || devices.Length == 0 ? "ms-settings:sound" : "ms-settings:privacy-microphone") { UseShellExecute = true }); return;
             case "language": Notify("请检查程序目录下的 models 文件夹"); return;
             case "pause": keys.Paused = !keys.Paused; break;
-            case "capture": keys.Capture = true; break;
+            case "capture": keys.ActionName=val is "粘贴上一条" or "语音翻译" or "语音提问"?val:"";keys.Capture = true; break;
+            case "disableAction":cfg.Actions.Remove(val);break;
             case "cancelKey": keys.Capture = false; break;
-            case "key": cfg.Token = y; break;
-            case "unkey": cfg.Token = ""; cfg.Mode = "本机听写"; break;
+            case "key": if(string.IsNullOrWhiteSpace(y)||y.Any(char.IsWhiteSpace)){Notify("请检查密钥");return;} cfg.Token = y; break;
+            case "unkey": analysis?.Cancel();review?.Cancel();cfg.Token = ""; cfg.Mode = "本机听写"; break;
             case "clear": cfg.Entries.Clear(); preview = ""; phase = "idle"; break;
             case "forget": cfg.Remember = false; break;
             case "remove": cfg.Profile = null; cfg.Guard = false; break;
@@ -293,16 +398,29 @@ sealed class Studio : Window
                 if (Field("target") == "phrase") cfg.Phrases.RemoveAll(t => t.id == id);
                 break;
             case "edit":
-                int j = cfg.Entries.FindIndex(t => t.id == id); if (j < 0) return; cfg.Entries[j] = cfg.Entries[j] with { text = y }; if (j == 0 && !demo) preview = y; Clipboard.SetText(y); Notify("已保存并复制"); break;
+                int j = cfg.Entries.FindIndex(t => t.id == id); if (j < 0||string.IsNullOrWhiteSpace(y)) return;
+                var row=cfg.Entries[j];var selected=new List<Term>();
+                if(v.TryGetProperty("learnPairs",out var pairs))selected=Learning.Corrections(row.text,y,cfg).Where(t=>pairs.EnumerateArray().Any(e=>e.GetProperty("heard").GetString()==t.heard&&e.GetProperty("written").GetString()==t.written)).ToList();
+                if(selected.Count>0)cfg.Terms.InsertRange(0,selected);
+                else if(Learning.Corrections(row.text,y,cfg).Count==0)Learn(j,y);
+                cfg.Entries[j]=cfg.Entries[j] with {text=y,originalOutput=row.originalOutput??row.text}; if (j == 0 && !demo) preview = y; Clipboard.SetText(y); Notify("已保存并复制"); break;
             case "pref":
                 string item = Field("value"); bool b = item == "True";
                 switch (Field("field"))
                 {
-                    case "key": cfg.Key = item; cfg.Code = item switch { "左 Ctrl" => 162, "右 Ctrl" => 163, "右 Alt" => 165, _ => 192 }; cfg.Modifiers = 0; break;
+                    case "micUID":
+                        RefreshDevices();
+                        if(item.Length>0 && devices.Count(d=>d.uid==item)!=1){Notify("输入设备已变化，请重新选择");Push();return;}
+                        cfg.Mic=item;cfg.MicName=devices.FirstOrDefault(d=>d.uid==item)?.name ?? ""; break;
+                    case "translation":cfg.Translation=item;break;
+                    case "key":
+                        int keyCode=item switch {"左 Ctrl"=>162,"右 Ctrl"=>163,"右 Alt"=>165,_=>192};
+                        if(cfg.Actions.Values.Contains(new Binding(keyCode,0))){Notify("快捷键已占用");return;}
+                        cfg.Key=item;cfg.Code=keyCode;cfg.Modifiers=0;break;
                     case "gesture": cfg.Gesture = item; break;
                     case "theme": cfg.Theme = item; break;
                     case "lang": cfg.Language = item; ready = false; _ = PrepareLanguage(item); break;
-                    case "mode": if (item != "本机听写" && cfg.Token == "") Notify("先在设置的「文字处理」里添加密钥"); else cfg.Mode = item; break;
+                    case "mode": analysis?.Cancel();review?.Cancel();if (item != "本机听写" && cfg.Token == "") Notify("先在设置的「文字处理」里添加密钥"); else cfg.Mode = item; break;
                     case "writing": cfg.Style = item; break;
                     case "chime": cfg.Chime = b; break;
                     case "strict": cfg.Strict = b; break;
@@ -329,6 +447,30 @@ sealed class Studio : Window
             using var stream = File.Create(FileAt(name + ".png")); await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
         }
         var result = new List<string>();
+        async Task Click(string text)
+        {
+            var found=await browser.ExecuteScriptAsync("(()=>{let b=[...document.querySelectorAll('button')].find(x=>x.innerText.trim()==="+JsonSerializer.Serialize(text)+");if(!b||b.disabled)return false;b.click();return true})()");
+            if(found!="true")throw new Exception("button unavailable: "+text);
+            await Task.Delay(440);
+        }
+        await Shot("welcome");
+        var originalDevices=devices;
+        devices=new[]{new Device("A","Mic A",0),new Device("B","Mic B",1)};
+        cfg.Mic="B";if(Input()!=1)throw new Exception("pinned input");
+        devices=new[]{new Device("A","Mic A",0)};if(Input()!=-2)throw new Exception("input fallback");
+        cfg.Mic="";devices=originalDevices;if(Input()!=-1)throw new Exception("system input");
+        result.Add("device selection logic passed");
+
+        await Click("继续");
+        await Click("试听示例");
+        for(int i=0;i<55 && active;i++)await Task.Delay(100);
+        if(!demo||phase!="complete"||!preview.Contains("新版")||cfg.Entries.Count!=0)throw new Exception("demo");
+        await Task.Delay(250);await Shot("example");
+        await Click("继续");await Shot("setup-key");
+        await Click("进入听写");
+        if(!cfg.SetupComplete || setup || cfg.Token!="" || cfg.Mode!="本机听写")throw new Exception("first run");
+        result.Add("guide, offline sample, no history, key optional passed");
+        demo=false; Cancel();await Task.Delay(360);await Shot("empty");
         var samples = LocalEngine.Read(FileAt("sample.wav"));
         var word = await Task.Run(() => engine.Decode(samples, CancellationToken.None));
         if (!word.Contains("新版")) throw new Exception("synthetic-ASR:" + word);
@@ -336,10 +478,23 @@ sealed class Studio : Window
         var v = await Task.Run(() => engine.Enroll(samples.Concat(samples).ToArray(), CancellationToken.None));
         if (!engine.Accept(samples, v, false, CancellationToken.None) || engine.Accept(samples, v.Select(n => -n).ToArray(), false, CancellationToken.None)) throw new Exception("speaker");
         result.Add("speaker positive and negative passed");
-        cfg.Guard = true; cfg.Profile = v; cfg.Theme = "深色"; page = "我的声纹"; Push(); await Task.Delay(550); await Shot("voice");
+        if(File.Exists(FileAt("other.wav"))){
+            var guest=LocalEngine.Read(FileAt("other.wav"));
+            var gap=new float[6400];
+            var input=samples.Concat(gap).Concat(guest).Concat(gap).Concat(samples).ToArray();
+            var f=await Task.Run(()=>engine.Filter(input,v,false,CancellationToken.None));
+            var line=engine.Decode(f.audio,CancellationToken.None);
+            if(f.skipped==0 || f.audio.Length < samples.Length*1.5 || line.Contains("外卖") || line.Contains("前台") || !line.Contains("新版"))throw new Exception("speaker turns "+f.skipped+" "+line);
+            var mix=samples.Zip(guest,(a,b)=>(a+b)/2).ToArray();
+            var mixed=await Task.Run(()=>engine.Filter(mix,v,false,CancellationToken.None));
+            result.Add("turns "+line+" skipped "+f.skipped+"; simultaneous ms "+mixed.overlap+" kept ms "+mixed.audio.Length/16);
+            if(mixed.audio.Length!=0)throw new Exception("overlap not rejected");
+        }
+        result.Add("input devices "+devices.Length);
+        setup=false;cfg.Guard = true; cfg.Profile = v; cfg.Theme = "深色"; page = "我的声纹"; Push(); await Task.Delay(550); await Shot("voice");
         await browser.ExecuteScriptAsync("document.querySelectorAll('.choices button')[1].click()");
         await Task.Delay(460); if (!cfg.Strict) throw new Exception("strict control");
-        page = "设置"; Push(); await Task.Delay(510); await Shot("settings");
+        page = "设置"; Push(); await Task.Delay(510); await Shot("settings"); await Click("文字处理"); await Shot("deepseek");
         page = "听写"; cfg.Theme = "浅色"; Push(); await Task.Delay(450); await Shot("home");
         var field = new TextBox { FontSize = 20, Text = "QA " };
         var fixture = new Window { Title = "meo 语音输入 · 合成音频测试", Width = 470, Height = 125, Content = field, Topmost = true };
@@ -359,6 +514,15 @@ sealed class Studio : Window
         }
         await Task.Delay(500);
         if (!keys.Ready) throw new Exception("hook failed");
+        if (KeyboardHook.GetForegroundWindow()==fixtureHandle) {
+            var original=Destination.Read(hwnd) ?? throw new Exception("test selection unavailable");
+            field.CaretIndex=0;
+            await Task.Delay(120);
+            if(original.Write("not expected"))throw new Exception("moved caret accepted");
+            field.CaretIndex=3;
+            await Task.Delay(120);
+            result.Add("changed caret blocked");
+        }
         if (KeyboardHook.GetForegroundWindow() != fixtureHandle) throw new Exception("test window inactive " + fixture.IsActive + " focus " + field.IsKeyboardFocused);
         if (!Destination.TestTap(fixtureHandle)) throw new Exception("input failed");
         await Task.Delay(1400);
@@ -366,15 +530,17 @@ sealed class Studio : Window
         await Shot("listening");
         if (!Destination.TestTap(fixtureHandle)) throw new Exception("focus changed");
         await Task.Delay(2200);
-        if (!field.Text.StartsWith("QA ") || !field.Text.Contains("新版") || field.Text.Contains((char)96)) throw new Exception("write " + message);
+        if (cfg.Entries.FirstOrDefault()?.receipt!="已输入" || !field.Text.StartsWith("QA ") || !field.Text.Contains("新版") || field.Text.Contains((char)96)) throw new Exception("write " + message);
         result.Add("global toggle and insert passed " + cfg.Entries[0].ms + " ms");
+        page="最近记录";Push();await Task.Delay(470);await Shot("history");
         cfg.Profile = File.Exists(FileAt("other.wav")) ? await Task.Run(() => { var other = LocalEngine.Read(FileAt("other.wav")); return engine.Enroll(other.Concat(other).ToArray(), CancellationToken.None); }) : v.Select(n => -n).ToArray();
         var prior = field.Text;
         if (!Destination.TestTap(fixtureHandle)) throw new Exception("focus changed");
         await Task.Delay(450); if (!Destination.TestTap(fixtureHandle)) throw new Exception("focus changed");
         await Task.Delay(1100);
         if (phase != "failure" || !message.Contains("声纹") || field.Text != prior || cfg.Entries.Count != 1) throw new Exception("speaker rejection");
-        result.Add(File.Exists(FileAt("other.wav")) ? "second synthetic speaker rejected, no insertion or history" : "speaker rejection passed"); fixture.Close();
+        result.Add(File.Exists(FileAt("other.wav")) ? "second synthetic speaker rejected, no insertion or history" : "speaker rejection passed"); await TestLearning(field,fixtureHandle,result,Shot);
+        fixture.Close();
         File.WriteAllLines(FileAt("passed.txt"), result); quitting = true; Application.Current.Shutdown();
     }
 }

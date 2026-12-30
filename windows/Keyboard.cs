@@ -25,6 +25,9 @@ sealed class KeyboardHook : IDisposable
     IntPtr hook;
     public bool Ready => hook != IntPtr.Zero;
     public bool Paused, Active, Capture;
+    public string ActionName="";
+    public Action<string>? InvokeAction;
+    int actionHeld;
     public IntPtr Owner;
     bool pressed, blocked;
     int consumed, pending;
@@ -37,13 +40,27 @@ sealed class KeyboardHook : IDisposable
     void Choose(int k, int f)
     {
         Capture = false; pending = 0;
-        Post(() => { cfg.Key = Label(k, f); cfg.Code = k; cfg.Modifiers = f; notice("听写键已更新"); });
+        var name=ActionName;ActionName="";
+        Post(() => {
+            if(cfg.Actions.Any(x=>x.Key!=name && x.Value==new Binding(k,f)) || name!="" && cfg.Code==k && cfg.Modifiers==f){notice("快捷键已占用");return;}
+            if(name!=""){
+                if(k>=162&&k<=165){notice("请使用组合键或功能键");return;}
+                cfg.Actions[name]=new Binding(k,f);notice("快捷操作已更新");return;
+            }
+            cfg.Key = Label(k, f); cfg.Code = k; cfg.Modifiers = f; notice("听写键已更新");
+        });
     }
     IntPtr KeyEvent(int n, IntPtr w, IntPtr l)
     {
         if (n >= 0)
         {
             int k = Marshal.ReadInt32(l), msg = w.ToInt32(); bool down = msg == 256 || msg == 260;
+            if(actionHeld==k && k!=0){if(!down)actionHeld=0;return 1;}
+            if(!Paused&&!Capture&&down&&cfg.Actions.Count>0){
+                foreach(var entry in cfg.Actions)if(entry.Value.Code==k&&entry.Value.Mods==Mods()){
+                    string name=entry.Key;actionHeld=k;Post(()=>InvokeAction?.Invoke(name));return 1;
+                }
+            }
             if (k == consumed) { if (!down) { consumed = 0; if (pressed) { pressed = false; Post(() => press(false)); } } return 1; }
             if (Capture && GetForegroundWindow() != Owner) { Capture = false; pending = 0; Post(() => notice("已取消录制")); }
             if (Capture)
@@ -95,6 +112,30 @@ sealed class Destination
     readonly IntPtr window;
     readonly AutomationElement element;
     readonly TextPatternRange? selection;
+    TextPatternRange? inserted;
+    bool atEnd,atStart;
+    public string AppId {get; private set;}="unknown";
+    public bool SameField(){
+        try{return KeyboardHook.GetForegroundWindow()==window && Automation.Compare(element,AutomationElement.FocusedElement) && !element.Current.IsPassword;}
+        catch{return false;}
+    }
+    public string? CurrentSpan(int length)
+    {
+        try{
+            if(inserted==null || length>512 || KeyboardHook.GetForegroundWindow()!=window ||
+               !Automation.Compare(element,AutomationElement.FocusedElement) || element.Current.IsPassword ||
+               Selected(element) is not {} caret || !element.TryGetCurrentPattern(TextPattern.Pattern,out var t))return null;
+            var range=inserted.Clone();
+            var doc=((TextPattern)t).DocumentRange;
+            if(atStart)range.MoveEndpointByRange(TextPatternRangeEndpoint.Start,doc,TextPatternRangeEndpoint.Start);
+            if(atEnd)range.MoveEndpointByRange(TextPatternRangeEndpoint.End,doc,TextPatternRangeEndpoint.End);
+            if(caret.CompareEndpoints(TextPatternRangeEndpoint.Start,range,TextPatternRangeEndpoint.Start)<0 ||
+               caret.CompareEndpoints(TextPatternRangeEndpoint.End,range,TextPatternRangeEndpoint.End)>0 ||
+               caret.GetText(1).Length!=0)return null;
+            var text=range.GetText(length+17);
+            return atEnd ? (Math.Abs(text.Length-length)<=16 ? text:null) : (text.Length==length ? text:null);
+        } catch{return null;}
+    }
     static TextPatternRange? Selected(AutomationElement e) => e.TryGetCurrentPattern(TextPattern.Pattern, out var p) ? ((TextPattern)p).GetSelection().FirstOrDefault() : null;
     Destination(IntPtr w, AutomationElement e) { window = w; element = e; selection = Selected(e); }
     public static Destination? Read(IntPtr self)
@@ -107,7 +148,9 @@ sealed class Destination
             if (e == null || e.Current.IsPassword || !e.Current.IsEnabled) return null;
             if (e.Current.ControlType != ControlType.Edit && e.Current.ControlType != ControlType.Document && !e.TryGetCurrentPattern(TextPattern.Pattern, out _)) return null;
             if (e.TryGetCurrentPattern(ValuePattern.Pattern, out var v) && ((ValuePattern)v).Current.IsReadOnly) return null;
-            return new(w, e);
+            var target=new Destination(w,e);
+            try {using var proc=System.Diagnostics.Process.GetProcessById(e.Current.ProcessId);target.AppId=proc.ProcessName.ToLowerInvariant();} catch{}
+            return target;
         }
         catch { return null; }
     }
@@ -121,6 +164,24 @@ sealed class Destination
             return list.Length > 0 && KeyboardHook.GetForegroundWindow() == window && SendInput((uint)list.Length, list, 40) == list.Length;
         }
         catch { return false; }
+    }
+    public bool Confirmed(string text)
+    {
+        try {
+            if(KeyboardHook.GetForegroundWindow()!=window || !Automation.Compare(element,AutomationElement.FocusedElement)
+               || element.Current.IsPassword || Selected(element) is not {} caret) return false;
+            var span=caret.Clone();
+            if(span.GetText(1).Length!=0)return false;
+            span.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,-text.Length);
+            if(span.GetText(text.Length+1)!=text)return false;
+            if(element.TryGetCurrentPattern(TextPattern.Pattern,out var t)){
+                var doc=((TextPattern)t).DocumentRange;
+                atEnd=span.CompareEndpoints(TextPatternRangeEndpoint.End,doc,TextPatternRangeEndpoint.End)==0;
+                atStart=span.CompareEndpoints(TextPatternRangeEndpoint.Start,doc,TextPatternRangeEndpoint.Start)==0;
+                inserted=span;
+            }
+            return true;
+        } catch {return false;}
     }
     public static bool TestTap(IntPtr target)
     {

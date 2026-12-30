@@ -30,10 +30,17 @@ if(!existsSync('.build/sample.wav')){
  run('powershell.exe',['-NoProfile','-Command',"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; $v=New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SelectVoiceByHints('NotSet','NotSet',0,[cultureinfo]'zh-CN');$format=[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000,'Sixteen','Mono');$v.SetOutputToWaveFile([IO.Path]::GetFullPath('.build/sample.wav'),$format);$v.Speak('今天下午三点，把新版发给我。'); $v.Dispose()"])
  }else throw Error('Place a mono 16 kHz 16-bit speech sample in .build/sample.wav before building.')
 }
+const turns='sherpa-onnx-pyannote-segmentation-3-0'
+download('.build/deps/turns.tar.bz2',base+'speaker-segmentation-models/'+turns+'.tar.bz2','24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488')
+run('tar',['-xf','.build/deps/turns.tar.bz2','-C',cache,turns+'/model.onnx',turns+'/LICENSE'])
+verify(cache+'/'+turns+'/model.onnx','220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079')
 copyFileSync('windows/voice.ico','.build/voice.ico')
 run('dotnet',['restore','windows','--locked-mode'])
 run('dotnet',['publish','windows','--no-restore','-c','Release','-o',dest])
 mkdirSync(dest+'/models',{recursive:true})
 for(const file of ['tokens.txt','model.int8.onnx','LICENSE'])copyFileSync(cache+'/'+name+'/'+file,dest+'/models/'+file)
+copyFileSync(cache+'/'+turns+'/model.onnx',dest+'/models/turns.onnx')
+copyFileSync(cache+'/'+turns+'/LICENSE',dest+'/models/Segmentation-LICENSE.txt')
 copyFileSync('.build/deps/voice.onnx',dest+'/models/voice.onnx')
 for(const f of ['README.md','PRIVACY.md','LICENSE','THIRD_PARTY.md'])copyFileSync(f,dest+'/'+f)
+writeFileSync(dest+'/先读我.txt','\uFEFF'+readFileSync('windows/pilot.txt','utf8').replace(/\r?\n/g,'\r\n'))

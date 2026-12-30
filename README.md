@@ -4,18 +4,24 @@
 
 [下载 Mac 版](https://get.alonglight.com/#meo-voice) · [GitHub Releases](https://github.com/meo9805/meo-voice/releases) · [隐私说明](PRIVACY.md)
 
+## Windows 1.11.1
+
+[Windows x64 下载](https://get.alonglight.com/meo-voice/windows/x64/MeoVoice-1.11.1.0.zip) · [快速上手](windows/pilot.txt)
+
+Windows 10/11 Intel 或 AMD 64 位电脑。完整解压，保留 models 和 sample.wav，运行 MeoVoice.exe。需要 Edge WebView2。公开包未使用 Windows 代码签名。预览版用户需先在托盘退出旧版，手动换到这次的包。
+
 ## Mac 1.11
 
 适用于 Apple 芯片和 macOS 26 以上（含 26）。下载 ZIP 解压后移至“应用程序”。当前公开包为临时签名，未经 Apple 公证，系统可能阻止首次打开。首次启动可先试听示例，无需开麦。辅助功能用于跨应用写入，可在「设置 → 关于」重新打开引导。
 
 在「设置 → 文字处理」添加自己的 [DeepSeek 密钥](https://platform.deepseek.com/api_keys)，再选「智能整理」或「每句整理」。不开启也能使用本机听写。密钥保存在 Mac 钥匙串中。
 
-菜单栏与「设置 → 关于」均可检查更新。默认每天检查，允许关闭。发现新版后由你决定是否安装。更新通过 Sparkle 校验签名。重新签名或系统升级可能要求重新授权。Windows 仅提供预览源码，本次安装包与内置更新面向 Mac。
+菜单栏与「设置 → 关于」均可检查更新。默认每天检查，允许关闭。发现新版后由你决定是否安装。更新通过 Sparkle 校验签名。重新签名或系统升级可能要求重新授权。Windows x64 版的安装包和内置更新独立发布。
 
-Mac 与 Windows x64 预览共用界面源码。React、Radix UI 和 Motion 组成共用的本地界面，不依赖在线页面。音频留在设备上，不保存原始录音。
+Mac 与 Windows x64 共用界面源码。React、Radix UI 和 Motion 组成共用的本地界面，不依赖在线页面。音频留在设备上，不保存原始录音。
 
 - Mac 使用 Apple 芯片与 macOS 26 或更高版本，通过 SpeechTranscriber 流式识别。可从菜单栏打开。
-- Windows 10/11 x64 需要 WebView2 运行时。将便携包完整解压到可写目录后打开 MeoVoice.exe，保留旁边的 DLL、sample.wav 和 models 文件夹。可从托盘重新打开或退出。不能与其他使用相同听写键的应用同时运行。
+- Windows 10/11 x64 需要 WebView2 运行时。将便携包完整解压到可写目录后打开 MeoVoice.exe，保留旁边的 sample.wav 和 models 文件夹。可从托盘重新打开或退出。不能与其他使用相同听写键的应用同时运行。
 
 ## 一分钟上手
 
@@ -86,11 +92,13 @@ Mac 与 Windows x64 预览共用界面源码。React、Radix UI 和 Motion 组�
 
 详见 [隐私说明](PRIVACY.md)。
 
-## Windows 预览版
+## Windows 使用提示
 
-- SenseVoice 在结束后进行本地识别，录音时显示音量，暂不显示中途文字。单次最长约两分钟。按 Esc 放弃。支持右 Alt 和 Ctrl 等常用键及组合键。缺少麦克风时可点试听示例。
+在「设置 → 关于」可再次打开引导、检查更新。使用声纹后，可在个人词典中开启自动学习错词，按应用的表达修改记录可在「学习记录」中管理。仅保存至本机，联网归纳默认关闭。
+
+- SenseVoice 在结束后进行本地识别，录音时显示音量，暂不显示中途文字。单次可选 5、10、15 或 25 分钟。按 Esc 放弃。支持右 Alt 和 Ctrl 等常用键及组合键。缺少麦克风时可点试听示例。
 - 声纹需在本机单独录入。Windows 使用当前账户的 DPAPI 保护个人配置、密钥与声纹，可选保存历史。noType 导入和多词纠正学习目前仅在 Mac 提供。
-- 写入需要目标控件支持 Windows UI Automation。焦点、选区变化、密码输入框或高权限程序可能无法写入，请用主窗口复制。预览版只在 Windows 11 x64 用合成音频验证，尚未在 Windows 10 和真实麦克风上验证。
+- 写入需要目标控件支持 Windows UI Automation。焦点、选区变化、密码输入框或高权限程序可能无法写入，请用主窗口复制。只在 Windows 11 x64 用合成音频验证，尚未在 Windows 10 和真实麦克风上验证。
 
 ## 从源码运行
 
@@ -114,6 +122,10 @@ open ".build/unified/meo 语音输入.app"
 首次构建会从 GitHub 下载指定版本的 sherpa-onnx、ONNX Runtime 头文件、arm64 原生库和约 6 MB 的说话人分段模型，核对 SHA-256 后使用。声纹测试另下载指定模型并使用系统合成声音，要求已安装中文 Eddy 声音。测试目录为 .build。常规测试不需要麦克风、钥匙串凭据或付费服务。
 
 临时签名只适合本机开发，重新签名可能需要重新授权。发布前应设置自己的标识与签名、完成公证，核对第三方许可、目标系统兼容性和真实设备听写表现。
+
+## Windows 发布
+
+Windows 使用独立的 P-256 更新签名和四段版本号。分支发布时更换应用标识、存储目录、更新根地址和 Updates.cs 公钥。构建后将 MeoVoice.exe、sample.wav、models 和许可证放入 ZIP 的 meo-voice 目录。发布进程通过环境变量 RELEASE_SIGNING_KEY 注入私钥，运行 node windows/sign.mjs ZIP文件 EXE文件 清单输出目录。先上传 ZIP，再切换 latest.json。Windows 听写在停止后由本机 SenseVoiceSmall 识别，应用规则以可执行程序名为单位。网页域名规则与 noType 导入暂限 Mac。
 
 ## 自行分发
 

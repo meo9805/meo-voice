@@ -16,7 +16,7 @@ const links=[
 ];
 
 export function Workspace({s,post,Logo,children}) {
-  const mac=s.platform==="mac", items=links.filter(x=>mac||!["文风与行业","学习记录"].includes(x[0]));
+  const mac=s.platform==="mac", items=links;
   const [open,setOpen]=useState(false),[query,setQuery]=useState(""),[selected,select]=useState(0);
   const results=items.filter(([p,_,tags])=>(p+tags).includes(query.trim()));
   const list=useRef(null);
@@ -51,7 +51,7 @@ export function Workspace({s,post,Logo,children}) {
       </Toolbar.Root>
       <div className="utility">
         <button className="health" disabled={s.active} onClick={()=>post(issue)} title={s.paused?"恢复听写键":"暂停听写键"}>
-          <i data-ok={!s.paused&&issue==="pause"}/>{s.active?(s.phase==="recording"?"正在听写":"正在处理"):s.paused?"已暂停":({sound:"检查设备",mic:"开启麦克风",access:"检查快捷键",language:"准备语言",pause:"听写就绪"})[issue]}
+          <i data-ok={!s.paused&&issue==="pause"}/>{s.active?(s.phase==="recording"?"正在听写":"正在处理"):s.paused?"已暂停":({sound:"检查设备",mic:mac?"开启麦克风":"未接麦克风",access:"检查快捷键",language:"准备语言",pause:"听写就绪"})[issue]}
           {s.paused?<Play/>:<Pause/>}
         </button>
         <button className="find" aria-label="切换明暗外观" title="切换明暗外观" onClick={()=>post("pref",{field:"theme",value:document.documentElement.dataset.theme==="深色"?"浅色":"深色"})}><Sun className="to-light"/><Moon className="to-dark"/></button>
@@ -75,5 +75,5 @@ export function Workspace({s,post,Logo,children}) {
 }
 
 export function Shortcuts({s,post,busy}){
-  return <button className="shortcuts" aria-label="自定义快捷键" title="自定义快捷操作" disabled={busy} onClick={()=>post("page",s.platform==="mac"?"快捷操作":"设置")}><Keyboard/>快捷键</button>
+  return <button className="shortcuts" aria-label="自定义快捷键" title="自定义快捷操作" disabled={busy} onClick={()=>post("page","快捷操作")}><Keyboard/>快捷键</button>
 }
