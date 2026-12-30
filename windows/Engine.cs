@@ -16,12 +16,13 @@ using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
 record Term(string id, string heard, string written,bool learned=false);
-record Note(string id, string raw, string text, long date, string source, long ms, string? receipt=null, bool verified=false, int skipped=0, int overlap=0,string appID="meovoice",string app="meo",bool localOnly=false,string? originalOutput=null,bool learnedStyle=false,Dictionary<string,int>? timing=null,int cloudMS=-1);
+record Note(string id, string raw, string text, long date, string source, long ms, string? receipt=null, bool verified=false, int skipped=0, int overlap=0,string appID="meovoice",string app="meo",bool localOnly=false,string? originalOutput=null,bool learnedStyle=false,Dictionary<string,int>? timing=null,int cloudMS=-1,string? browserID=null);
 record Binding(int Code,int Mods);
 sealed class Config
 {
     public Dictionary<string,Binding> Actions {get;set;}=new();
     public string Translation {get;set;}="english";
+    public bool LiveCaption {get;set;}=true;
     public bool AutoLearn {get;set;}=false;
     public bool UpdateChecks {get;set;}=true;
     public Preferences ProfileSettings {get;set;}=new();
@@ -61,12 +62,13 @@ sealed class LocalEngine
     readonly object sync = new();
     OfflineRecognizer? asr; SpeakerEmbeddingExtractor? speaker;
     string locale = "";
-    static string PathOf(string file) => Path.Combine(AppContext.BaseDirectory, "models", file);
-    public static void Verify()
+    public static string ModelRoot {get;set;}=Path.Combine(AppContext.BaseDirectory,"models");
+    static string PathOf(string file) => Path.Combine(ModelRoot,file);
+    public static void Verify(string? folder=null)
     {
         foreach (var (file, sha) in new[] { ("turns.onnx","220AD67CA923BEF2FA91F2390C786097BF305BCEB5E261D4AF67B38E938E1079"), ("model.int8.onnx", "C71F0CE00BEC95B07744E116345E33D8CBBE08CEF896382CF907BF4B51A2CD51"), ("tokens.txt", "F449EB28DC567533D7FA59BE34E2ABCA8784F771850C78A47FB731A31429A1DC"), ("voice.onnx", "53CAB20BA8F2EB2F6E2D89ECC18E88EF3222169B61B4419CBC13666744A4574B") })
         {
-            using var stream = File.OpenRead(PathOf(file)); if (Convert.ToHexString(SHA256.HashData(stream)) != sha) throw new InvalidDataException(file);
+            using var stream = File.OpenRead(Path.Combine(folder??ModelRoot,file)); if (Convert.ToHexString(SHA256.HashData(stream)) != sha) throw new InvalidDataException(file);
         }
     }
     public void Prepare(string lang)
@@ -262,14 +264,14 @@ sealed class LocalEngine
     }
     static readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(4) };
     public static string Trigger(string x) => Regex.Replace(x, @"[\p{P}\s]", "").ToLowerInvariant();
-    public static async Task<(string, string)> Format(string raw, Config c, CancellationToken ct,string app=Learning.Self,bool force=false)
+    public static async Task<(string, string)> Format(string raw, Config c, CancellationToken ct,string app=Learning.Self,bool force=false,bool localOnly=false)
     {
         string text = raw;
         foreach (var t in c.Terms.OrderByDescending(x => x.heard.Length)) text = text.Replace(t.heard, t.written, StringComparison.OrdinalIgnoreCase);
         text=Learning.Normalize(text,c,app);
         var phrase = c.Phrases.FirstOrDefault(x => Trigger(x.heard) == Trigger(raw) || Trigger(x.heard) == Trigger(text));
         if (phrase != null) return (phrase.written, "快捷短语");
-        if (Learning.Offline(c,app) || c.Mode == "本机听写" || c.Token.Length == 0 || !force && c.Mode == "智能整理" && text.Length < 16 && !Regex.IsMatch(text, @"不对|改口|我是说|说错了|那个那个|第一，|嗯嗯|([\p{IsCJKUnifiedIdeographs}]{2,6})[，, ]?\1")) return (text, "本机");
+        if (localOnly || Learning.Offline(c,app) || c.Mode == "本机听写" || c.Token.Length == 0 || !force && c.Mode == "智能整理" && text.Length < 16 && !Regex.IsMatch(text, @"不对|改口|我是说|说错了|那个那个|第一，|嗯嗯|([\p{IsCJKUnifiedIdeographs}]{2,6})[，, ]?\1")) return (text, "本机");
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.deepseek.com/chat/completions");

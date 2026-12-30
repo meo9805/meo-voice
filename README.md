@@ -4,11 +4,11 @@
 
 [下载 Mac 版](https://get.alonglight.com/#meo-voice) · [GitHub Releases](https://github.com/meo9805/meo-voice/releases) · [隐私说明](PRIVACY.md)
 
-## Windows 1.11.1
+## Windows 1.12.0
 
-[Windows x64 下载](https://get.alonglight.com/meo-voice/windows/x64/MeoVoice-1.11.1.0.zip) · [快速上手](windows/pilot.txt)
+[Windows x64 轻量包](https://get.alonglight.com/meo-voice/windows/x64/MeoVoice-1.12.0.0-Lite.zip) · [完整离线包](https://get.alonglight.com/meo-voice/windows/x64/MeoVoice-1.12.0.0.zip) · [快速上手](windows/pilot.txt)
 
-Windows 10/11 Intel 或 AMD 64 位电脑。完整解压，保留 models 和 sample.wav，运行 MeoVoice.exe。需要 Edge WebView2。公开包未使用 Windows 代码签名。预览版用户需先在托盘退出旧版，手动换到这次的包。
+Windows 10/11 Intel 或 AMD 64 位电脑。完整解压后运行 MeoVoice.exe，保留全部文件。轻量包首次打开会自动下载约 196 MB 的校验模型包，完整包无需另下模型。需要 Edge WebView2。公开包未使用 Windows 代码签名。预览版用户需先在托盘退出旧版，手动换到这次的包。
 
 ## Mac 1.11
 
@@ -21,7 +21,7 @@ Windows 10/11 Intel 或 AMD 64 位电脑。完整解压，保留 models 和 samp
 Mac 与 Windows x64 共用界面源码。React、Radix UI 和 Motion 组成共用的本地界面，不依赖在线页面。音频留在设备上，不保存原始录音。
 
 - Mac 使用 Apple 芯片与 macOS 26 或更高版本，通过 SpeechTranscriber 流式识别。可从菜单栏打开。
-- Windows 10/11 x64 需要 WebView2 运行时。将便携包完整解压到可写目录后打开 MeoVoice.exe，保留旁边的 sample.wav 和 models 文件夹。可从托盘重新打开或退出。不能与其他使用相同听写键的应用同时运行。
+- Windows 10/11 x64 需要 WebView2 运行时。将便携包完整解压到可写目录后打开 MeoVoice.exe，请保留解压后的所有文件。可从托盘重新打开或退出。不能与其他使用相同听写键的应用同时运行。
 
 ## 一分钟上手
 
@@ -94,6 +94,9 @@ Mac 与 Windows x64 共用界面源码。React、Radix UI 和 Motion 组成共�
 
 ## Windows 使用提示
 
+- 「设置 → 输入」提供浮窗字幕。关闭声纹保护时，Windows 使用本地 SenseVoiceSmall 对最近几秒的语音进行滚动识别，停止后重新识别整段。临时字幕不写入历史，不发送给 DeepSeek。使用声纹过滤时隐藏临时字幕。
+- 「文风与行业 → 按应用 → 添加网站」匹配完整域名，子域名需分别配置。Edge、Chrome 等浏览器的支持取决于 Windows UI Automation，无法读取时不会猜测。浏览器级离线限制始终优先。
+
 在「设置 → 关于」可再次打开引导、检查更新。使用声纹后，可在个人词典中开启自动学习错词，按应用的表达修改记录可在「学习记录」中管理。仅保存至本机，联网归纳默认关闭。
 
 - SenseVoice 在结束后进行本地识别，录音时显示音量，暂不显示中途文字。单次可选 5、10、15 或 25 分钟。按 Esc 放弃。支持右 Alt 和 Ctrl 等常用键及组合键。缺少麦克风时可点试听示例。
@@ -125,7 +128,7 @@ open ".build/unified/meo 语音输入.app"
 
 ## Windows 发布
 
-Windows 使用独立的 P-256 更新签名和四段版本号。分支发布时更换应用标识、存储目录、更新根地址和 Updates.cs 公钥。构建后将 MeoVoice.exe、sample.wav、models 和许可证放入 ZIP 的 meo-voice 目录。发布进程通过环境变量 RELEASE_SIGNING_KEY 注入私钥，运行 node windows/sign.mjs ZIP文件 EXE文件 清单输出目录。先上传 ZIP，再切换 latest.json。Windows 听写在停止后由本机 SenseVoiceSmall 识别，应用规则以可执行程序名为单位。网页域名规则与 noType 导入暂限 Mac。
+Windows 使用独立的 P-256 更新签名和四段版本号。分支发布时更换应用标识、存储目录、更新根地址和 Updates.cs 公钥。构建后将 MeoVoice.exe、sample.wav、models 和许可证放入 ZIP 的 meo-voice 目录。发布进程通过环境变量 RELEASE_SIGNING_KEY 注入私钥，运行 node windows/sign.mjs ZIP文件 EXE文件 清单输出目录。先上传 ZIP，再切换 latest.json。Windows 听写在停止后由本机 SenseVoiceSmall 识别，应用规则以可执行程序名为单位。支持完整域名规则。noType 导入暂限 Mac。
 
 ## 自行分发
 

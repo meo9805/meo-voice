@@ -96,11 +96,12 @@ sealed partial class Studio : Window
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
         for (int i = 0; i < bars.Length; i++) { var r = new System.Windows.Shapes.Rectangle { Width = 2.6, Height = 3, RadiusX = 1.4, RadiusY = 1.4, Margin = new Thickness(1, 0, 1, 0), Fill = new SolidColorBrush(Color.FromRgb(255, 124, 89)) }; bars[i] = r; strip.Children.Add(r); }
         line.Children.Add(strip); line.Children.Add(status);
-        hud.Content = new Border { CornerRadius = new CornerRadius(25), Margin = new Thickness(4), Background = new SolidColorBrush(Color.FromArgb(248, 28, 29, 30)), Child = line };
+        var panel=new StackPanel{VerticalAlignment=VerticalAlignment.Center};panel.Children.Add(caption);panel.Children.Add(line);
+        hud.Content = new Border { CornerRadius = new CornerRadius(25), Margin = new Thickness(4), Background = new SolidColorBrush(Color.FromArgb(248, 28, 29, 30)), Child = panel };
         ticker.Tick += (_, _) => Tick();
         Loaded += async (_, _) => { try { await Init(); } catch (Exception ex) { Error(ex); } };
         Closing += (_, e) => { if (!quitting && !test) { e.Cancel = true; Hide(); if (enrolling || manual) Cancel(); } };
-        Closed += (_, _) => { deviceTimer.Stop(); keys.Dispose(); tray.Dispose(); browser.Dispose(); StopMic(); hud.Close(); };
+        Closed += (_, _) => { closing.Cancel(); deviceTimer.Stop(); keys.Dispose(); tray.Dispose(); browser.Dispose(); StopMic(); hud.Close(); };
         Activated += (_, _) => { if (connected) Push(); };
         Deactivated += (_, _) => { if (keys.Capture) { keys.Capture = false; Push(); } };
     }
@@ -143,10 +144,7 @@ sealed partial class Studio : Window
             tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Reveal();
         }
         RefreshDevices();deviceTimer.Start();
-        await Task.Run(() => { LocalEngine.Verify(); engine.Prepare(cfg.Language); });
-        ready = true;
-        keys.Connect();
-        Push();
+        await EnsureReady();
         if (test) await Check();else if(cfg.UpdateChecks) _=CheckUpdates(true);
     }
     void Reveal() { if(quitting)return;Show(); WindowState = WindowState.Normal; Activate(); }
@@ -158,11 +156,11 @@ sealed partial class Studio : Window
     {
         var selected=Input();
         var choices=devices.GroupBy(x=>x.uid).Where(g=>g.Count()==1).Select(g=>new {g.First().uid,g.First().name}).ToArray();
-        Send(new { platform = "win", setup,version=Updates.Display,updateChecks=cfg.UpdateChecks,checking,updateMessage,nextVersion=pending==null?"":Updates.Describe(pending),
+        Send(new { platform = "win", setup,preparing,modelPercent,modelError,version=Updates.Display,liveCaption=cfg.LiveCaption,updateChecks=cfg.UpdateChecks,checking,updateMessage,nextVersion=pending==null?"":Updates.Describe(pending),
             actions=cfg.Actions.ToDictionary(x=>x.Key,x=>KeyboardHook.Label(x.Value.Code,x.Value.Mods)),translation=cfg.Translation,capturingAction=keys.Capture?keys.ActionName:"",purpose,checkingVoice,voiceHint,profile=cfg.ProfileSettings,semantic=cfg.ProfileSettings.semantic,autoLearn=cfg.AutoLearn,
             appChoices=AppChoices(),fields=Learning.Packs.Select(x=>new{x.name,words=x.text.Split(' ')}),
             learnedIDs=cfg.Terms.Where(t=>t.learned).Select(t=>t.id),learnedWords=cfg.Terms.Where(t=>batch.Contains(t.id)).Select(t=>t.written),
-            currentStyle=Learning.Style(cfg,appId),localOnly=Learning.Offline(cfg,appId),secondsLeft=Math.Max(0,cfg.ProfileSettings.minutes*60-(Now-start)/1000), needsReview, destinationName, micOptions=choices, micUID=cfg.Mic, micName=cfg.MicName, inputDevice=selected==-2 ? "未检测到输入设备" : selected==-1 ? "" : devices[selected].name, page, phase, active, start, preview, title, message, demo, enrolling, progress, ready, connected = keys.Ready, microphone = devices.Length > 0, @protected = cfg.Guard, strict = cfg.Strict, hasVoice = cfg.Profile != null, theme = cfg.Theme, lang = cfg.Language, modelReady = true, writing = cfg.Style, mode = cfg.Mode, remember = cfg.Remember, chime = cfg.Chime, saved = cfg.Token.Length > 0, terms = cfg.Terms, phrases = cfg.Phrases, entries = cfg.Entries, key = cfg.Key, gesture = cfg.Gesture, capturing = keys.Capture, paused = keys.Paused });
+            currentStyle=Learning.Style(cfg,appId),localOnly=LocalOnly,secondsLeft=Math.Max(0,cfg.ProfileSettings.minutes*60-(Now-start)/1000), needsReview, destinationName, micOptions=choices, micUID=cfg.Mic, micName=cfg.MicName, inputDevice=selected==-2 ? "未检测到输入设备" : selected==-1 ? "" : devices[selected].name, page, phase, active, start, preview, title, message, demo, enrolling, progress, ready, connected = keys.Ready, microphone = devices.Length > 0, @protected = cfg.Guard, strict = cfg.Strict, hasVoice = cfg.Profile != null, theme = cfg.Theme, lang = cfg.Language, modelReady = true, writing = cfg.Style, mode = cfg.Mode, remember = cfg.Remember, chime = cfg.Chime, saved = cfg.Token.Length > 0, terms = cfg.Terms, phrases = cfg.Phrases, entries = cfg.Entries, key = cfg.Key, gesture = cfg.Gesture, capturing = keys.Capture, paused = keys.Paused });
     }
     async void Quick(string action){
         if(test||keys.Paused||enrolling||keys.Capture)return;
@@ -203,7 +201,8 @@ sealed partial class Studio : Window
         observation?.Cancel();review?.Cancel();
         target = local || enroll || sample ? null : Destination.Read(hwnd);
         appId=local||enroll||sample?Learning.Self:target?.AppId??"unknown";
-        if(action is "语音翻译" or "语音提问" && (cfg.Mode=="本机听写"||cfg.Token==""||Learning.Offline(cfg,appId))){
+        SetScope();
+        if(action is "语音翻译" or "语音提问" && (cfg.Mode=="本机听写"||cfg.Token==""||LocalOnly)){
             Reveal();Notify("当前应用仅本机处理，或尚未启用 DeepSeek");return;
         }
         checkingVoice=action=="verify";purpose=enroll?"":action;
@@ -256,11 +255,12 @@ sealed partial class Studio : Window
         for (int i = 0; i < bars.Length; i++) bars[i].Height = Math.Max(3, levels[i + 12] * 29);
         status.Text = "正在听   " + TimeSpan.FromMilliseconds(elapsed).ToString(@"mm\:ss");
         if (enrolling) { progress = Math.Min(1, elapsed / (checkingVoice?4500d:8000d)); Send(new { levels, progress }); } else Send(new { levels });
+        MaybeCaption(elapsed);
         if (elapsed > cfg.ProfileSettings.minutes*60000L || enrolling && progress >= 1 || demo && elapsed >= buffer.Count / 16) Finish();
     }
     void StopMic()
     {
-        ticker.Stop(); playback?.Stop();playback?.Dispose();playback=null;
+        ClearCaption();ticker.Stop(); playback?.Stop();playback?.Dispose();playback=null;
         var input = wave; wave = null;
         if (input != null) { try { input.StopRecording(); } finally { input.Dispose(); } }
     }
@@ -311,8 +311,12 @@ sealed partial class Studio : Window
             times["asr"]=(int)watch.ElapsedMilliseconds-asrStart;
             int cloudStart=(int)watch.ElapsedMilliseconds;
             if (string.IsNullOrWhiteSpace(raw)) { Fail("没听清，请再说一次"); return; }
-            if (!demo && !Learning.Offline(cfg,appId) && cfg.Mode != "本机听写") { phase = "polishing"; Push(); }
-            var r = demo ? (raw,"本机") : purpose!="" ? (await LocalEngine.ActionText(raw,cfg,purpose,token),purpose) : await LocalEngine.Format(raw,cfg,token,appId);
+            if(!SameSite()){
+                sessionLocal=true;target=null;
+                if(purpose!=""){Fail("网页或焦点已变化，未发送");return;}
+            }
+            if (!demo && !LocalOnly && cfg.Mode != "本机听写") { phase = "polishing"; Push(); }
+            var r = demo ? (raw,"本机") : purpose!="" ? (await LocalEngine.ActionText(raw,cfg,purpose,token),purpose) : await LocalEngine.Format(raw,cfg,token,appId,localOnly:LocalOnly);
             if(purpose=="语音提问"){target=null;manual=true;hud.Hide();page="听写";Reveal();}
             token.ThrowIfCancellationRequested();
             source = r.Item2;preview = demo||purpose!=""||source=="快捷短语"?r.Item1:Learning.Apply(r.Item1,cfg,appId);
@@ -320,7 +324,7 @@ sealed partial class Studio : Window
             int cloudTime=source is "本机" or "快捷短语"?-1:writeStart-cloudStart;
             bool inserted=false;
             var dest=target;
-            if(dest!=null && dest.Write(preview)){
+            if(dest!=null && SameSite() && dest.Write(preview)){
                 foreach(int ms in new[]{45,90,180,300}){
                     await Task.Delay(ms,token);
                     if(dest.Confirmed(preview)){inserted=true;break;}
@@ -331,7 +335,7 @@ sealed partial class Studio : Window
             if (!demo)
             {
                 if(dest!=null)times["write"]=(int)watch.ElapsedMilliseconds-writeStart;
-                cfg.Entries.Insert(0, new(Guid.NewGuid().ToString(), raw, preview, Now, source, watch.ElapsedMilliseconds, inserted?"已输入":manual?"仅预览":"待核对",cfg.Guard,skipped,overlap,appId,LabelFor(appId),Learning.Offline(cfg,appId),timing:new(times),cloudMS:cloudTime));
+                cfg.Entries.Insert(0, new(Guid.NewGuid().ToString(), raw, preview, Now, source, watch.ElapsedMilliseconds, inserted?"已输入":manual?"仅预览":"待核对",cfg.Guard,skipped,overlap,appId,LabelFor(appId),LocalOnly,timing:new(times),cloudMS:cloudTime,browserID:browserId));
                 if(inserted && purpose=="" && dest!=null && source!="快捷短语"){Learning.Spoken(cfg,cfg.Entries[0]); _=WatchEdit(dest,cfg.Entries[0]);}
                 if (cfg.Entries.Count > 50) cfg.Entries.RemoveAt(50); if (cfg.Remember||cfg.Guard) Save();
             }
@@ -376,7 +380,7 @@ sealed partial class Studio : Window
             case "keyWebsite": Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys") { UseShellExecute=true });return;
             case "project": Process.Start(new ProcessStartInfo("https://github.com/meo9805/meo-voice") { UseShellExecute=true });return;
             case "sound": case "mic": Process.Start(new ProcessStartInfo(a=="sound" || devices.Length == 0 ? "ms-settings:sound" : "ms-settings:privacy-microphone") { UseShellExecute = true }); return;
-            case "language": Notify("请检查程序目录下的 models 文件夹"); return;
+            case "language": if(!ready && !preparing)_=EnsureReady(); return;
             case "pause": keys.Paused = !keys.Paused; break;
             case "capture": keys.ActionName=val is "粘贴上一条" or "语音翻译" or "语音提问"?val:"";keys.Capture = true; break;
             case "disableAction":cfg.Actions.Remove(val);break;
@@ -408,6 +412,7 @@ sealed partial class Studio : Window
                 string item = Field("value"); bool b = item == "True";
                 switch (Field("field"))
                 {
+                    case "liveCaption":cfg.LiveCaption=b;break;
                     case "micUID":
                         RefreshDevices();
                         if(item.Length>0 && devices.Count(d=>d.uid==item)!=1){Notify("输入设备已变化，请重新选择");Push();return;}
@@ -419,7 +424,7 @@ sealed partial class Studio : Window
                         cfg.Key=item;cfg.Code=keyCode;cfg.Modifiers=0;break;
                     case "gesture": cfg.Gesture = item; break;
                     case "theme": cfg.Theme = item; break;
-                    case "lang": cfg.Language = item; ready = false; _ = PrepareLanguage(item); break;
+                    case "lang": if(!ready||preparing)return;cfg.Language = item; ready = false; _ = PrepareLanguage(item); break;
                     case "mode": analysis?.Cancel();review?.Cancel();if (item != "本机听写" && cfg.Token == "") Notify("先在设置的「文字处理」里添加密钥"); else cfg.Mode = item; break;
                     case "writing": cfg.Style = item; break;
                     case "chime": cfg.Chime = b; break;
@@ -514,6 +519,45 @@ sealed partial class Studio : Window
         }
         await Task.Delay(500);
         if (!keys.Ready) throw new Exception("hook failed");
+        if(!cfg.LiveCaption||KeyboardHook.GetForegroundWindow()!=fixtureHandle)throw new Exception("caption fixture missing");
+        cfg.Guard=false;
+        Begin(false,false,false);
+        for(int i=0;i<32 && preview.Length==0;i++)await Task.Delay(90);
+        if(preview.Length==0 || !hud.IsVisible || caption.Visibility!=Visibility.Visible || field.Text!="QA " || cfg.Entries.Count!=0)
+            throw new Exception("caption preview failed");
+        result.Add("live caption first "+times["firstCaption"]+"ms, preview only; no write or history");
+        await Task.Delay(760);
+        await Shot("caption");
+        var image=new System.Windows.Media.Imaging.RenderTargetBitmap(860,228,192,192,PixelFormats.Pbgra32);
+        image.Render((System.Windows.Media.Visual)hud.Content);
+        var png=new System.Windows.Media.Imaging.PngBitmapEncoder();png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using(var output=File.Create(FileAt("hud.png")))png.Save(output);
+        Cancel();await Task.Delay(270);
+        if(preview!=""||caption.Text!="")throw new Exception("late caption after cancel");
+        cfg.LiveCaption=false;Begin(false,false,false);await Task.Delay(1050);
+        if(preview!=""||caption.Text!="")throw new Exception("caption switch");
+        Cancel();cfg.LiveCaption=true;cfg.Guard=true;
+        if(WebScope.Key("Docs.Example.com")!="web:docs.example.com"||WebScope.Key("bad/path.com")!=null||
+           WebScope.Url("https://docs.example.com:8000/path?a=1")!="web:docs.example.com"||
+           WebScope.Url("file:///t")!=null||WebScope.Url("https://other.example.com/")=="web:docs.example.com")
+            throw new Exception("domain scope failed");
+        var site="web:docs.example.com";
+        Handle(JsonSerializer.SerializeToElement(new{action="addSite",value="docs.example.com"}));
+        if(!cfg.ProfileSettings.rules.ContainsKey(site))throw new Exception("add site");
+        Handle(JsonSerializer.SerializeToElement(new{action="appRule",value=new{app=site,style="技术指令",field="摄影修图",localOnly=true}}));
+        if(!WebScope.Restricted(cfg,null)||WebScope.Resolve(cfg,"msedge","web:sub.docs.example.com")!="msedge"||
+           Learning.Style(cfg,site)!="技术指令"||!Learning.Offline(cfg,site)||Learning.Normalize("白平横",cfg,site)!="白平衡")
+            throw new Exception("site preferences");
+        page="文风与行业";Push();await Task.Delay(400);Send(new{selectApp=site});await Task.Delay(490);await Shot("site");
+        cfg.ProfileSettings.rules["msedge"]=new("Edge","","",true);
+        cfg.ProfileSettings.rules[site]=new("docs.example.com");
+        browserId="msedge";appId=site;
+        if(!LocalOnly)throw new Exception("browser rule not inherited");
+        browserId=null;appId=Learning.Self;
+        Handle(JsonSerializer.SerializeToElement(new{action="removeSite",value=site}));
+        if(cfg.ProfileSettings.rules.ContainsKey(site))throw new Exception("delete site");
+        page="听写";Push();await Task.Delay(300);
+        result.Add("caption off and cancel, site scope + style + industry + offline fallback + delete PASS");
         if (KeyboardHook.GetForegroundWindow()==fixtureHandle) {
             var original=Destination.Read(hwnd) ?? throw new Exception("test selection unavailable");
             field.CaretIndex=0;
@@ -527,6 +571,7 @@ sealed partial class Studio : Window
         if (!Destination.TestTap(fixtureHandle)) throw new Exception("input failed");
         await Task.Delay(1400);
         if (phase != "recording") throw new Exception("first tap " + phase);
+        if(preview!=""||caption.Text!=""||times.ContainsKey("firstCaption"))throw new Exception("guarded caption");
         await Shot("listening");
         if (!Destination.TestTap(fixtureHandle)) throw new Exception("focus changed");
         await Task.Delay(2200);

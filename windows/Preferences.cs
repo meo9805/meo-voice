@@ -12,12 +12,12 @@ sealed partial class Studio
     CancellationTokenSource? observation, analysis, review;
     readonly HashSet<string> batch=new();
     static string LabelFor(string id)=>id switch{
-        Learning.Self=>"meo", "wechat" or "weixin"=>"微信","dingtalk"=>"钉钉","notepad"=>"记事本",
+        _ when id.StartsWith("web:")=>id[4..], Learning.Self=>"meo", "wechat" or "weixin"=>"微信","dingtalk"=>"钉钉","notepad"=>"记事本",
         "code"=>"VS Code","msedge"=>"Edge","chrome"=>"Chrome","outlook"=>"Outlook",_=>id
     };
     object[] AppChoices()=>new[]{"notepad","weixin","dingtalk","chrome","msedge","code","outlook",Learning.Self}
         .Concat(cfg.Entries.Select(n=>n.appID)).Concat(cfg.Habits.Keys).Concat(cfg.ProfileSettings.rules.Keys)
-        .Distinct().Select(id=>{
+        .Distinct().Where(id=>!id.StartsWith("web:")||cfg.ProfileSettings.rules.ContainsKey(id)).Select(id=>{
             var learned=cfg.Habits.GetValueOrDefault(id)??new();
             return (object)new{id,name=LabelFor(id),effective=Learning.Style(cfg,id),learned,
                 count=learned.Where(e=>e.from!="").Sum(e=>e.count),
@@ -95,7 +95,7 @@ sealed partial class Studio
         } else {
             var item=Learning.Vote(cfg,row.appID,row.text,text);
             if(item==null)return false;
-            if(!row.localOnly&&row.text.Contains(item.from)&&text.Contains(item.to)&&row.text.Length>=item.from.Length+3&&text.Length>=item.to.Length+3)
+            if(!NoteLocal(cfg,row)&&row.text.Contains(item.from)&&text.Contains(item.to)&&row.text.Length>=item.from.Length+3&&text.Length>=item.to.Length+3)
                 _=Analyze(row.appID,item);
         }
         cfg.Entries[index]=row with {text=text,originalOutput=row.originalOutput??row.text,learnedStyle=true};
@@ -116,12 +116,13 @@ sealed partial class Studio
                 var value=dest.CurrentSpan(row.text.Length);
                 steady=value==previous?steady+1:0;previous=value;
                 if(value==null||steady!=3||value==row.text||Learning.Deleted(row.text,value))continue;
+                if(!SameSite())return;
                 if(Learn(0,value))return;
             }
         }catch(OperationCanceledException){}
     }
     async Task Recheck(Note row){
-        if(row.localOnly||cfg.Mode=="本机听写"||Learning.Offline(cfg,row.appID)||row.source=="快捷短语"||cfg.Token.Length==0){
+        if(NoteLocal(cfg,row)||cfg.Mode=="本机听写"||Learning.Offline(cfg,row.appID)||row.source=="快捷短语"||cfg.Token.Length==0){
             Send(new{reviewID=row.id,error="此记录仅在本机处理"});return;
         }
         review?.Cancel();var cts=review=new();long started=Now;
@@ -161,6 +162,14 @@ sealed partial class Studio
                 var words=val.Split(new[]{',','，','、','；',';','\n'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Distinct().ToList();
                 if(words.Count>32||words.Any(x=>x.Length>40))return true;
                 p.jargon=words;Notify("已保存专有词");break;
+            case "addSite":
+                if(WebScope.Key(val) is not {} site){Notify("请填写完整域名");return true;}
+                p.rules.TryAdd(site,new(LabelFor(site)));Send(new{selectApp=site});break;
+            case "removeSite":
+                if(val.StartsWith("web:")){
+                    review?.Cancel();analysis?.Cancel();p.rules.Remove(val);cfg.Habits.Remove(val);
+                    Send(new{selectApp="notepad"});
+                }break;
             case "pickApp":
                 var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Windows 应用|*.exe",CheckFileExists=true};
                 if(dialog.ShowDialog(this)==true){
@@ -168,7 +177,7 @@ sealed partial class Studio
                     p.rules.TryAdd(key,new(LabelFor(key)));Send(new{selectApp=key});
                 }break;
             case "appRule":
-                if(app.Length>0&&app.Length<=256){
+                if(app.Length>0&&app.Length<=257&&(!app.StartsWith("web:")||p.rules.ContainsKey(app))){
                     var style=field("style");var domain=field("field");
                     if(!(style is "" or "全局"||Learning.Styles.Contains(style))||!(domain is "" or "无"||Learning.Packs.Any(x=>x.name==domain)))return true;
                     p.rules[app]=new(LabelFor(app),style,domain,field("localOnly")=="True");

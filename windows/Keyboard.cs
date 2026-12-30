@@ -115,6 +115,12 @@ sealed class Destination
     TextPatternRange? inserted;
     bool atEnd,atStart;
     public string AppId {get; private set;}="unknown";
+    public string? Website(){
+        if(!SameField()||!WebScope.Browser(AppId))return null;
+        var host=WebScope.FromDocument(element);
+        if(host==null && AppId!="firefox")host=WebScope.ChromeHost(window);
+        return SameField()?host:null;
+    }
     public bool SameField(){
         try{return KeyboardHook.GetForegroundWindow()==window && Automation.Compare(element,AutomationElement.FocusedElement) && !element.Current.IsPassword;}
         catch{return false;}

@@ -220,6 +220,12 @@ function Toggle({ label, checked, set, disabled }) {
     </Switch.Root>
   );
 }
+function modelState(s) {
+  if(s.modelError)return s.modelError;
+  if(s.modelPercent>=100)return "下载完成，正在校验并加载…";
+  if(s.modelPercent>=0)return "正在下载离线模型 · "+s.modelPercent+"% · 约 196 MB";
+  return "正在检查本机的语音模型…";
+}
 function MicPicker({s}) {
   const items = [["system",!s.micUID && s.inputDevice && s.inputDevice!=="未检测到输入设备" ? "跟随系统 · "+s.inputDevice : "跟随系统"],
     ...s.micOptions.map(o=>[o.uid,o.name])];
@@ -606,7 +612,7 @@ function Home({ s }) {
     busy = s.active || s.enrolling;
   const missing = s.microphone && s.inputDevice==="未检测到输入设备";
   const ready = s.connected && s.microphone && !missing && s.ready && !s.paused;
-  const permission = missing ? "sound" : !s.microphone
+  const permission = !mac&&!s.ready ? "language" : missing ? "sound" : !s.microphone
     ? "mic"
     : !s.connected
       ? "access"
@@ -619,7 +625,7 @@ function Home({ s }) {
     sound:"检查声音输入",
     mic: mac ? "允许麦克风" : "检查输入设备",
     access: mac ? "开启辅助功能" : "重新连接快捷键",
-    language: "准备语言资源",
+    language: mac?"准备语言资源":s.modelError?"重新下载":"正在准备…",
     pause: "恢复听写键",
   };
   const how =
@@ -682,7 +688,7 @@ function Home({ s }) {
                 ? "点进输入框，按一下"
                 : ready
                   ? s.gesture==="按住说话"?"按住":"按"
-                  : missing ? "没有可用的输入设备" : !s.microphone
+                  : !mac&&!s.ready ? s.modelError?"模型未就绪":"准备本机听写" : missing ? "没有可用的输入设备" : !s.microphone
                     ? mac?"麦克风未授权":"未检测到麦克风"
                     : !s.connected
                       ? "还不能写入其他应用"
@@ -699,7 +705,7 @@ function Home({ s }) {
                 ? "30 秒内试写一行示例，不开麦、不发送。"
                 : ready
                   ? s.gesture==="点按切换"?"再按一次，文字就会写到光标处。":how+"，文字会写入当前光标。"
-                  : missing ? (s.micUID?"选定的麦克风已断开，请重新接入或切换麦克风。":"接入麦克风，或在下方选择输入设备。") : !s.connected && s.microphone
+                  : !mac&&!s.ready ? modelState(s) : missing ? (s.micUID?"选定的麦克风已断开，请重新接入或切换麦克风。":"接入麦克风，或在下方选择输入设备。") : !s.connected && s.microphone
                     ? "允许 meo 控制输入框，才能用快捷键写入文字。"
                     : !s.microphone
                       ? mac?"允许使用麦克风后，就可以说话了。":"连接麦克风后就能听写，也可以先试听示例。"
@@ -718,7 +724,7 @@ function Home({ s }) {
                     <button
                       className="primary"
                       onClick={() => post(permission)}
-                      disabled={s.downloading}
+                      disabled={s.downloading||s.preparing}
                     >
                       {fix[permission]}
                       <ArrowUpRight />
@@ -1117,13 +1123,13 @@ function Personalize({s}) {
       </div>
     </>:pane==="按应用"?<>
       <div className="app-picker"><Pick label="选择应用" items={choices.map(x=>[x.id,x.name])} value={key} set={chooseApp} disabled={disabled}/>
-        {s.platform==="mac"&&<button className="link" disabled={disabled} aria-expanded={adding} onClick={()=>showSite(!adding)}>{!adding&&<Plus/>}{adding?"取消":"添加网站"}</button>}
+        {<button className="link" disabled={disabled} aria-expanded={adding} onClick={()=>showSite(!adding)}>{!adding&&<Plus/>}{adding?"取消":"添加网站"}</button>}
         <button className="link" disabled={disabled} onClick={()=>post("pickApp")}><Plus/>添加应用</button>
       </div>
       {adding&&<div className="site-entry">
         <div><input aria-label="网站域名" autoFocus autoComplete="off" spellCheck={false} placeholder="github.com" value={domain} maxLength={253} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing){e.preventDefault();addSite()}if(e.key==="Escape")showSite(false)}} onChange={e=>editDomain(e.target.value)}/>
         <button className="primary" disabled={!valid||disabled} onClick={addSite}>添加</button></div>
-        <p role="status">{host&&!valid?"只填完整域名，不带协议或路径。":"添加后在浏览器听写时匹配当前网页域名。子域名需单独添加。"}</p>
+        <p role="status">{host&&!valid?"只填完整域名，不带协议或路径。":"只匹配完整域名，子域名需单独添加。仅保留你添加的域名，不记录网址路径。"}</p>
       </div>}
       <Row label="文风" help={"当前 · "+style}>
         <Pick label="应用文风" items={[["auto","自动匹配"],["全局","跟随默认"],...styles]} value={rule.style||"auto"} disabled={disabled} set={v=>change("style",v==="auto"?"":v)}/>
@@ -1167,7 +1173,7 @@ function Settings({ s }) {
   const switcher = (label, field, disabled = false) => (
     <Toggle
       label={label}
-      checked={s[field]}
+      checked={field==="liveCaption"&&s.protected?false:s[field]}
       set={(v) =>
         field === "remember" && !v
           ? openDialog({ kind: "forget" })
@@ -1265,11 +1271,11 @@ function Settings({ s }) {
             <Row
               icon={Globe}
               label="识别语言"
-              help={s.ready ? "本机识别资源已就绪" : "缺少本机识别资源"}
+              help={s.ready ? "本机识别资源已就绪" : win?modelState(s):"缺少本机识别资源"}
             >
               {!s.ready && (
                 <button
-                  disabled={s.downloading}
+                  disabled={s.downloading||s.preparing}
                   className="link"
                   onClick={() => post("language")}
                 >
@@ -1293,14 +1299,14 @@ function Settings({ s }) {
                       ["zh_TW", "繁体中文"],
                       ["en_US", "英语（美国）"],
                     ],
-                s.downloading,
+                s.downloading||s.preparing,
               )}
             </Row>
-            {!win && (
+            {(
               <Row
                 icon={TextQuote}
                 label="浮窗字幕"
-                help={s.protected ? "声纹保护中，核验前隐藏文字" : ""}
+                help={s.protected ? "已开启声纹过滤，听写时隐藏临时字幕。" : "边说边看，结束后以完整识别结果为准。"}
               >
                 {switcher("实时字幕", "liveCaption", s.protected)}
               </Row>
@@ -1549,7 +1555,7 @@ function Trace({d, restore}) {
     </div>}
     {d.timing?.asr!=null && <details className="timings">
       <summary>分段耗时</summary>
-      <dl>{[["首个音频包",d.timing.first],["收音时长",d.timing.capture],["停止后转写",d.timing.asr],
+      <dl>{[["首个音频包",d.timing.first],["首条字幕",d.timing.firstCaption],["收音时长",d.timing.capture],["停止后转写",d.timing.asr],
         ["声纹处理（并行）",d.timing.speaker],[d.timing.kept||current.platform==="win"?"停止后筛选":"声纹额外等待",d.timing.gate],["DeepSeek",d.cloudMS],["写入与核对",d.timing.write]]
         .filter(([,ms])=>ms!=null && ms>=0).map(([name,ms])=><div key={name}><dt>{name}</dt><dd>{ms} 毫秒</dd></div>)}</dl>
     </details>}
@@ -1562,7 +1568,7 @@ function Trace({d, restore}) {
     </div>
     <div className="trace-head">
       <span role="status">{d.review?.error || (d.review?.recheckText ?"校对完成，可采用或保留原文": (d.cloudMS>=0?"DeepSeek · ":"")+(d.reason || d.source))}</span>
-      {current.mode!=="本机听写" && !current.profile?.rules?.[d.appID]?.localOnly && !d.localOnly && d.receipt && ["智能整理","本机","保留原文"].includes(d.source) &&
+      {current.mode!=="本机听写" && !current.profile?.rules?.[d.browserID]?.localOnly && !current.profile?.rules?.[d.appID]?.localOnly && !d.localOnly && d.receipt && ["智能整理","本机","保留原文"].includes(d.source) &&
         <button type="button" className="link" disabled={d.waiting} onClick={()=>{
           openDialog(v=>({...v,waiting:true,review:null}));
           post("recheck",{id:d.id});
@@ -1717,12 +1723,14 @@ function FirstRun({s}) {
         <Row icon={Keyboard} label={win?<>听写键 <kbd>{s.key}</kbd></>:"辅助功能"} help={win?(s.key==="·"?"在数字 1 左边，可在设置中更改。":"可在设置中更改快捷键或触发方式。"):"用全局快捷键开始听写，把结果写到其他应用的光标处。"}>
           {s.connected?<span className="good"><CheckCircle2/> 已开启</span>:<button className="secondary" onClick={()=>post("access")}>{win?"重新连接":"打开系统设置"}<ArrowUpRight/></button>}
         </Row>
-        <Row icon={Globe} label="本机识别" help={s.ready?"语言资源已就绪，可在设置里切换语言。":win?"正在准备离线模型，首次打开需要一点时间。":"需要系统语音资源，下载后可离线使用。"}>
-          {s.ready?<span className="good"><CheckCircle2/> 已就绪</span>:<button disabled={s.downloading||win} className="secondary" onClick={()=>post("language")}>{win?"正在准备…":s.downloading?"正在下载…":"准备语言资源"}</button>}
-        </Row></>:step===1?<><div className="sample-line" aria-live="polite">
+        <Row icon={Globe} label="本机识别" help={s.ready?"语言资源已就绪，可在设置里切换语言。":win?modelState(s):"需要系统语音资源，下载后可离线使用。"}>
+          {s.ready?<span className="good"><CheckCircle2/> 已就绪</span>:<button disabled={s.downloading||s.preparing} className="secondary" onClick={()=>post("language")}>{win?(s.modelError?"重试":"正在准备…"):s.downloading?"正在下载…":"准备语言资源"}</button>}
+        </Row>
+        {win&&!s.ready&&s.preparing&&s.modelPercent>=0&&<progress aria-label="模型下载进度" max="100" value={s.modelPercent} style={{width:"100%",accentColor:"var(--accent)",height:5}}/>}
+        </>:step===1?<><div className="sample-line" aria-live="polite">
           <small>{failed?"试听失败":busy?"正在听写":sample&&s.preview?"本机识别结果":"示例原文"}</small><p>{text}</p>
-          <button className="secondary" disabled={busy&&!sample||s.downloading||win&&!s.ready} onClick={()=>busy?post("cancel"):s.ready?demo():post("language")}>
-            {busy?<Square/>:<Volume2/>}{busy?"停止示例":s.downloading?"正在下载…":!s.ready?(win?"正在准备…":"准备语言资源"):failed?"重试":played?"再听一次":"试听示例"}</button>
+          <button className="secondary" disabled={busy&&!sample||s.downloading||s.preparing} onClick={()=>busy?post("cancel"):s.ready?demo():post("language")}>
+            {busy?<Square/>:<Volume2/>}{busy?"停止示例":s.downloading?"正在下载…":!s.ready?(win?(s.modelError?"重试":"正在准备…"):"准备语言资源"):failed?"重试":played?"再听一次":"试听示例"}</button>
           </div><Row icon={Keyboard} label={<>听写键 <kbd>{s.key}</kbd></>} help={!canSpeak?"目前仅能试听。请先确认麦克风和本机识别已就绪。":!s.connected?(win?"可在 meo 内听写，或返回上一步重新连接听写键。":"可在 meo 内听写。跨应用输入需要开启辅助功能。"):s.paused?"听写键已暂停，可在首页左下角恢复。":s.gesture==="按住说话"?"在输入框里按住听写键说话，松开后输入。":("在输入框里按一次开始，再按一次写入。"+(s.key==="·"?"这个键在数字 1 左边。":""))}/>
         </>:<>
           <Row icon={KeyRound} label="DeepSeek 校对" help={s.saved?(s.mode==="本机听写"?"已保存。选择智能整理或每句整理后生效。":win?"密钥已由当前 Windows 账户加密保存。":"密钥已存入这台 Mac 的钥匙串。"):"可选。使用自己的 API Key，按量付费。"}>
@@ -1736,7 +1744,7 @@ function FirstRun({s}) {
       </motion.div>
       <div className="welcome-foot">
         {step>0 && <button className="quiet" disabled={busy} onClick={()=>go(step-1)}><ChevronLeft/>上一步</button>}
-        <small>{step===0?(!canSpeak?"可以先试听示例，稍后再开启。":s.connected?"可以在其他应用里听写了。":"暂时只能在 meo 里听写。"):step===2&&!s.saved?"以后可在「设置 → 文字处理」添加密钥。":""}</small>
+        <small>{win&&!s.ready?(step===0?(s.modelError?"可改用完整离线包。":"可以继续设置，模型会在后台准备。"):modelState(s)):step===0?(!canSpeak?"可以先试听示例，稍后再开启。":s.connected?"可以在其他应用里听写了。":"暂时只能在 meo 里听写。"):step===2&&!s.saved?"以后可在「设置 → 文字处理」添加密钥。":""}</small>
         <button disabled={busy} className="primary" onClick={()=>step===2?exit():go(step+1)}>{step===2?"进入听写":"继续"}<ArrowRight/></button>
       </div>
     </section>
